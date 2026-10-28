@@ -94,7 +94,7 @@ On the first run (next step), a browser window opens and asks you to sign in to 
 
 The sign-in is saved to `token.json`, so you only do it once.
 
-> **Signed out after 7 days?** Google expires the sign-in for apps in *Testing* mode after about a week. When this happens, the log shows an `invalid_grant` error. Delete `token.json` and run the app again to sign in.
+> **Signed out after 7 days?** Google expires the sign-in for apps in *Testing* mode after about a week. When this happens, the log shows an `invalid_grant` error. Run the app again in a terminal and it asks you to sign in. On a computer with no screen (e.g. a Raspberry Pi), it prints a link: open it on your phone or laptop, allow access, then copy the address of the page that fails to load (`http://localhost:1/?...`) and paste it into the terminal. To stop this happening every week, publish the app (*OAuth consent screen → Publish app*). You don't need verification for personal use.
 
 ## 5. Run it
 

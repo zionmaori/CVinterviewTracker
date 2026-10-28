@@ -17,8 +17,11 @@ import html
 import json
 import os
 import re
+import shutil
+import signal
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -28,6 +31,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import anthropic
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -81,6 +85,11 @@ MAX_BODY_CHARS = 15000
 
 # Interview times are stored in this Mac's local time zone, e.g. "Asia/Jerusalem".
 LOCAL_TZ = os.path.realpath("/etc/localtime").split("zoneinfo/")[-1]
+if "/" not in LOCAL_TZ or LOCAL_TZ.startswith("/"):  # /etc/localtime is a copy, not a link (some Linux)
+    LOCAL_TZ = Path("/etc/timezone").read_text().strip() if Path("/etc/timezone").exists() else "UTC"
+
+# Notifications and the daily pop-up use macOS AppleScript; elsewhere (e.g. a Raspberry Pi) they're off.
+IS_MAC = sys.platform == "darwin"
 
 SYSTEM_PROMPT = """You sort a job seeker's incoming email. Decide whether the email \
 is about one of their own job applications, and if so which stage it signals:
@@ -268,14 +277,36 @@ def google_creds():
             creds = None
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
+            try:
+                creds.refresh(Request())
+            except RefreshError:  # revoked, or expired (Testing-mode apps lose it after ~7 days): sign in again
+                creds = None
+        if not creds or not creds.valid:
             if not CREDENTIALS_PATH.exists():
                 raise SystemExit(f"Missing {CREDENTIALS_PATH.name} — see README.md for Gmail setup.")
-            flow = InstalledAppFlow.from_client_secrets_file(str(CREDENTIALS_PATH), SCOPES)
-            creds = flow.run_local_server(port=0)
+            if os.environ.get("DISPLAY") or IS_MAC:
+                flow = InstalledAppFlow.from_client_secrets_file(str(CREDENTIALS_PATH), SCOPES)
+                creds = flow.run_local_server(port=0)
+            elif sys.stdin.isatty():
+                creds = headless_sign_in()
+            else:  # background service: nobody to paste the link back, so show the fix in the dashboard
+                raise RuntimeError("Google sign-in expired. Stop the service and run "
+                                   "`python jobmail.py --once` in a terminal to sign in again.")
         TOKEN_PATH.write_text(creds.to_json())
     return creds
+
+
+def headless_sign_in():
+    """Sign in with no browser here: open the link on any device, then paste back where Google sent you."""
+    flow = InstalledAppFlow.from_client_secrets_file(str(CREDENTIALS_PATH), SCOPES,
+                                                     redirect_uri="http://localhost:1")
+    auth_url, _ = flow.authorization_url(prompt="consent")  # "consent" makes Google return a refresh token
+    print("\nGoogle sign-in needed. Open this link on any device with a browser:\n\n" + auth_url + "\n")
+    print("After you allow access, the browser goes to a localhost page that won't load. That's expected.")
+    pasted = input("Copy that page's full address from the address bar and paste it here: ").strip()
+    # oauthlib refuses plain-http redirects; it's only a loopback address, same as run_local_server does.
+    flow.fetch_token(authorization_response=pasted.replace("http://", "https://", 1))
+    return flow.credentials
 
 
 def gmail_service():
@@ -508,6 +539,8 @@ def applescript_str(s):
 
 
 def notify(title, message):
+    if not IS_MAC:
+        return
     script = f"display notification {applescript_str(message)} with title {applescript_str(title)}"
     subprocess.run(["osascript", "-e", script], check=False)
 
@@ -670,11 +703,15 @@ def lan_ip():
 
 
 def publish_local_name(name, port):
-    """Announce <name>.local on the network via Bonjour so other devices can open it."""
-    proc = subprocess.Popen(
-        ["dns-sd", "-P", "Job Applications", "_http._tcp", "local", str(port), f"{name}.local", lan_ip()],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+    """Announce <name>.local on the network (Bonjour on macOS, Avahi on Linux) so other devices can open it."""
+    if IS_MAC:
+        cmd = ["dns-sd", "-P", "Job Applications", "_http._tcp", "local", str(port), f"{name}.local", lan_ip()]
+    elif shutil.which("avahi-publish"):
+        cmd = ["avahi-publish", "-a", "-R", f"{name}.local", lan_ip()]
+    else:
+        print("Install avahi-utils to publish a .local name")
+        return
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     atexit.register(proc.terminate)
 
 
@@ -761,13 +798,15 @@ def main():
     state["interval"] = args.interval
     threading.Thread(target=poll_loop, args=(args.interval, args.days), daemon=True).start()
 
+    # Exit cleanly on `kill`/`systemctl stop` so atexit stops the .local announcer too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     Handler.password = os.environ.get("DASHBOARD_PASSWORD", "")
     on_lan = args.host != "127.0.0.1"
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     suffix = "" if args.port == 80 else f":{args.port}"
     url = f"http://localhost{suffix}"
     print(f"Dashboard: {url}  (checking Gmail every {args.interval} min)")
-    if args.alert_time:
+    if args.alert_time and IS_MAC:
         threading.Thread(target=daily_alert_loop, args=(args.alert_time, url), daemon=True).start()
         print(f"Daily alert at {args.alert_time}")
     if on_lan:
