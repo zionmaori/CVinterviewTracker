@@ -44,6 +44,7 @@ TOKEN_PATH = ROOT / "token.json"
 ENV_PATH = ROOT / ".env"
 DASHBOARD_PATH = ROOT / "dashboard.html"
 DAILY_ALERT_STATE = ROOT / ".daily_alert"  # date the daily alert was last shown
+PHONE_URL = None  # dashboard link opened by tapping a phone notification (set in main)
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify",
           "https://www.googleapis.com/auth/calendar.readonly"]
@@ -177,7 +178,8 @@ FLIGHT_SCHEMA = {
 
 state_lock = threading.Lock()
 state = {"last_run": None, "next_run": None, "running": False, "error": None, "interval": None,
-         "events": [], "calendar_error": None}
+         "events": [], "calendar_error": None, "signin_needed": False, "signin_needed_since": None,
+         "signin_expires_at": None, "google_ok": None, "error_detail": None, "error_since": None}
 CALENDAR_DAYS_AHEAD = 90
 run_now = threading.Event()
 
@@ -228,6 +230,11 @@ def init_db():
                 flight_number TEXT, from_code TEXT, from_city TEXT, to_code TEXT, to_city TEXT,
                 depart_at TEXT, arrive_at TEXT, status TEXT, confirmation TEXT,
                 PRIMARY KEY (email_id, idx)
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS company_briefs (
+                company TEXT PRIMARY KEY, brief TEXT, roles_key TEXT, updated_at TEXT
             )"""
         )
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(emails)")}
@@ -287,23 +294,169 @@ def google_creds():
             if os.environ.get("DISPLAY") or IS_MAC:
                 flow = InstalledAppFlow.from_client_secrets_file(str(CREDENTIALS_PATH), SCOPES)
                 creds = flow.run_local_server(port=0)
+                record_sign_in()
             elif sys.stdin.isatty():
                 creds = headless_sign_in()
-            else:  # background service: nobody to paste the link back, so show the fix in the dashboard
-                raise RuntimeError("Google sign-in expired. Stop the service and run "
-                                   "`python jobmail.py --once` in a terminal to sign in again.")
+                record_sign_in()
+            else:  # background service: ask for a one-click sign-in through the dashboard
+                with state_lock:
+                    if not state["signin_needed"]:
+                        state.update(signin_needed=True, signin_needed_since=time.time())
+                    state["google_ok"] = False
+                alert_sign_in()
+                raise SignInNeeded("Google sign-in expired. Click \"Sign in to Google\" on the dashboard to renew it.")
         TOKEN_PATH.write_text(creds.to_json())
+    with state_lock:
+        state.update(signin_needed=False, signin_needed_since=None)
+        state["signin_expires_at"] = sign_in_expires_at()
     return creds
+
+
+SIGNIN_STAMP = ROOT / ".google_signin"  # when the current Google sign-in was made
+
+
+def record_sign_in():
+    SIGNIN_STAMP.write_text(str(time.time()))
+
+
+def sign_in_expires_at():
+    """When Google will cancel the sign-in, or None. Testing-mode apps: 7 days after signing in.
+    Set GOOGLE_SIGNIN_DAYS=0 in .env once the app is published (then it doesn't expire)."""
+    days = float(os.environ.get("GOOGLE_SIGNIN_DAYS", "7") or 0)
+    try:
+        return float(SIGNIN_STAMP.read_text()) + days * 86400 if days else None
+    except (OSError, ValueError):
+        return None
+
+
+def friendly_error(e):
+    """A sentence a person can act on, instead of a Python repr."""
+    from googleapiclient.errors import HttpError
+    retry = f"Will try again in {state.get('interval') or 15} min."
+    if isinstance(e, SignInNeeded):
+        return "Google sign-in expired. Email sorting is paused until you sign in again."
+    if isinstance(e, HttpError):
+        code = e.resp.status
+        if code in (401, 403):
+            return f"Google refused access (error {code}). Try signing in to Google again."
+        if code == 429:
+            return f"Google is rate-limiting requests. {retry}"
+        if code >= 500:
+            return f"Google is having trouble right now (error {code}). {retry}"
+        return f"Google returned error {code}. {retry}"
+    if isinstance(e, anthropic.AuthenticationError):
+        return "Your Anthropic API key was rejected. Check ANTHROPIC_API_KEY in .env."
+    if isinstance(e, anthropic.RateLimitError):
+        return f"Claude is rate-limiting requests. {retry}"
+    if isinstance(e, anthropic.APIConnectionError):
+        return f"Couldn't reach Claude. Check your internet connection. {retry}"
+    if isinstance(e, anthropic.APIStatusError):
+        return f"Claude returned an error ({e.status_code}). {retry}"
+    import httplib2
+    if isinstance(e, (httplib2.ServerNotFoundError, ConnectionError, TimeoutError, socket.gaierror)):
+        return f"Couldn't reach Google. Check your internet connection. {retry}"
+    if isinstance(e, OSError) and e.errno is not None:
+        return f"Network problem ({e.strerror or e}). {retry}"
+    return f"Something went wrong ({type(e).__name__}). {retry}"
+
+
+class SignInNeeded(RuntimeError):
+    """Google sign-in expired while running in the background."""
+
+
+LOCAL_URL = "http://localhost:8765"  # this machine's dashboard address (set in main)
+signin_lock = threading.Lock()
+signin_flow = None  # sign-in started from the dashboard, waiting for Google to send the user back
+signin_alerted = False  # notified about this expiry already
+expiry_warned = False  # sent the "expires tomorrow" heads-up for this sign-in
+
+
+def warn_if_expiring():
+    """Heads-up a day before Google cancels the sign-in, so sorting never pauses."""
+    global expiry_warned
+    at = sign_in_expires_at()
+    if expiry_warned or not at or not 0 < at - time.time() < 86400:
+        return
+    expiry_warned = True
+    msg = "Renew it now from the dashboard so email sorting doesn't pause."
+    if PHONE_URL:
+        phone_push("Google sign-in expires tomorrow", msg, PHONE_URL.split("/?")[0] + "/")
+    if shutil.which("notify-send"):
+        subprocess.Popen(["notify-send", "-a", "JobMail", "Google sign-in expires tomorrow", msg],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=desktop_env())
+
+
+def desktop_env():
+    """Environment for notify-send / xdg-open. A system service isn't in the desktop session, so point at it."""
+    env = dict(os.environ)
+    run = Path(f"/run/user/{os.getuid()}")
+    env.setdefault("XDG_RUNTIME_DIR", str(run))
+    if "DBUS_SESSION_BUS_ADDRESS" not in env and (run / "bus").exists():
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={run}/bus"
+    if "WAYLAND_DISPLAY" not in env:
+        sockets = sorted(p.name for p in run.glob("wayland-*") if not p.name.endswith(".lock"))
+        if sockets:
+            env["WAYLAND_DISPLAY"] = sockets[0]
+    return env
+
+
+def alert_sign_in():
+    """Tell the user once per expiry: desktop notification with a Sign in button, plus a phone push."""
+    global signin_alerted
+    if signin_alerted:
+        return
+    signin_alerted = True
+    url = LOCAL_URL + "/signin"
+    msg = "Click to sign in again so JobMail keeps sorting your email."
+    if PHONE_URL:
+        phone_push("Google sign-in expired", "Tap to sign in again.", PHONE_URL.split("/?")[0] + "/signin")
+    if shutil.which("notify-send"):
+        def ask():
+            r = subprocess.run(["notify-send", "-u", "critical", "-a", "JobMail", "-A", "signin=Sign in",
+                                "Google sign-in expired", msg], capture_output=True, text=True, env=desktop_env())
+            if r.stdout.strip() == "signin":
+                subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 env=desktop_env())
+        threading.Thread(target=ask, daemon=True).start()
+
+
+def start_dashboard_sign_in():
+    """Begin a sign-in from the dashboard; Google sends the browser back to this dashboard with a code."""
+    global signin_flow
+    flow = InstalledAppFlow.from_client_secrets_file(str(CREDENTIALS_PATH), SCOPES, redirect_uri=LOCAL_URL + "/")
+    auth_url, _ = flow.authorization_url(prompt="consent", access_type="offline")  # consent: get a refresh token
+    with signin_lock:
+        signin_flow = flow
+    return auth_url
+
+
+def finish_dashboard_sign_in(callback_url):
+    global signin_flow, signin_alerted, expiry_warned
+    with signin_lock:
+        flow, signin_flow = signin_flow, None
+    if not flow:
+        raise ValueError("No sign-in in progress. Click \"Sign in to Google\" again.")
+    # oauthlib refuses plain-http redirects; it's only a loopback address, same as run_local_server does.
+    flow.fetch_token(authorization_response=callback_url.replace("http://", "https://", 1))
+    TOKEN_PATH.write_text(flow.credentials.to_json())
+    record_sign_in()
+    signin_alerted = expiry_warned = False
+    with state_lock:
+        state.update(signin_needed=False, signin_needed_since=None, signin_expires_at=sign_in_expires_at(),
+                     google_ok=True, error=None, error_detail=None, error_since=None, calendar_error=None)
+    run_now.set()  # check Gmail right away
 
 
 def headless_sign_in():
     """Sign in with no browser here: open the link on any device, then paste back where Google sent you."""
     flow = InstalledAppFlow.from_client_secrets_file(str(CREDENTIALS_PATH), SCOPES,
-                                                     redirect_uri="http://localhost:1")
+                                                     redirect_uri="http://localhost:8099")
     auth_url, _ = flow.authorization_url(prompt="consent")  # "consent" makes Google return a refresh token
     print("\nGoogle sign-in needed. Open this link on any device with a browser:\n\n" + auth_url + "\n")
     print("After you allow access, the browser goes to a localhost page that won't load. That's expected.")
     pasted = input("Copy that page's full address from the address bar and paste it here: ").strip()
+    while not pasted.startswith("http://localhost") or "code=" not in pasted:
+        pasted = input("That's not it. Paste the address starting with http://localhost:8099/?state=... : ").strip()
     # oauthlib refuses plain-http redirects; it's only a loopback address, same as run_local_server does.
     flow.fetch_token(authorization_response=pasted.replace("http://", "https://", 1))
     return flow.credentials
@@ -444,7 +597,7 @@ def sync_calendar():
     except Exception as e:  # the Gmail sorting keeps working without the calendar
         print(f"Calendar sync failed: {e!r}")
         with state_lock:
-            state["calendar_error"] = repr(e)
+            state["calendar_error"] = friendly_error(e)
         return
     with state_lock:
         state.update(events=events, calendar_error=None)
@@ -538,8 +691,32 @@ def applescript_str(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def phone_configured():
+    return bool(os.environ.get("HA_TOKEN") and os.environ.get("HA_NOTIFY"))
+
+
+def phone_push(title, message, url=None):
+    """Push to the phone through Home Assistant's mobile_app notify service."""
+    if not phone_configured():
+        return
+    import urllib.request
+    body = {"title": title, "message": message}
+    if url:
+        body["data"] = {"url": url, "clickAction": url}  # url: iOS, clickAction: Android
+    ha_url = os.environ.get("HA_URL", "http://127.0.0.1:8123").rstrip("/")
+    req = urllib.request.Request(
+        f"{ha_url}/api/services/notify/{os.environ['HA_NOTIFY']}", method="POST",
+        data=json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {os.environ['HA_TOKEN']}", "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=10).read()
+    except Exception as e:
+        print(f"  phone push failed: {e}", flush=True)
+
+
 def notify(title, message):
     if not IS_MAC:
+        phone_push(title, message, PHONE_URL)
         return
     script = f"display notification {applescript_str(message)} with title {applescript_str(title)}"
     subprocess.run(["osascript", "-e", script], check=False)
@@ -556,8 +733,44 @@ def recent_emails(hours=24):
         )]
 
 
+def push_daily_alert(url, max_lines=6):
+    """Daily phone push: job updates received today and interviews scheduled today (skipped when neither)."""
+    now = datetime.now().astimezone()
+    today = now.date().isoformat()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
+    with db() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM emails WHERE is_job_related = 1 AND category != 'not_relevant' AND received_at >= ? "
+            "ORDER BY received_at DESC", (midnight,))]
+        interviews = [dict(r) for r in conn.execute(
+            "SELECT company, sender, interview_at FROM emails WHERE is_job_related = 1 "
+            "AND category = 'interview' AND substr(interview_at, 1, 10) = ? ORDER BY interview_at", (today,))]
+    # the same interview often appears in several emails (invite, reminder): one line per company + time
+    seen, todays = set(), []
+    for i in interviews:
+        key = ((i["company"] or i["sender"]).lower(), i["interview_at"])
+        if key not in seen:
+            seen.add(key)
+            todays.append(i)
+    if not rows and not todays:
+        print("Daily alert: no job updates or interviews today, nothing pushed", flush=True)
+        return
+    lines = [f"🗓 {i['interview_at'][11:16]} interview: {i['company'] or i['sender']}" for i in todays]
+    lines += [f"• {CATEGORY_NAMES[r['category']]}: {r['company'] or r['sender']}" for r in rows[:max_lines]]
+    if len(rows) > max_lines:
+        lines.append(f"…and {len(rows) - max_lines} more")
+    parts = []
+    if todays:
+        parts.append(f"{len(todays)} interview{'s' if len(todays) > 1 else ''} today")
+    if rows:
+        parts.append(f"{len(rows)} new update{'s' if len(rows) > 1 else ''}")
+    phone_push("💼 " + " · ".join(parts), "\n".join(lines), url)
+
+
 def show_daily_alert(url, max_lines=10):
     """Pop up a window listing the last 24 hours of job emails."""
+    if not IS_MAC:
+        return push_daily_alert(f"{PHONE_URL or url}")
     rows = recent_emails()
     if rows:
         counts = {}
@@ -610,6 +823,23 @@ def backfill_interview_times(svc, client, companies):
         print(f"  looked for interview times in {len(ids)} earlier emails")
 
 
+def push_updates(updates):
+    """Phone push for each new job update; a burst (e.g. after downtime) becomes one combined push."""
+    if IS_MAC or not updates:
+        return
+    if len(updates) > 3:
+        lines = [f"• {CATEGORY_NAMES[r['category']]}: {r['company'] or e['sender']}" for r, e in updates[:6]]
+        if len(updates) > 6:
+            lines.append(f"…and {len(updates) - 6} more")
+        return phone_push(f"💼 {len(updates)} new job updates", "\n".join(lines), PHONE_URL)
+    for r, e in updates:
+        title = f"💼 {CATEGORY_NAMES[r['category']]}: {r['company'] or e['sender']}"
+        msg = r["summary"]
+        if r["category"] == "interview" and r.get("interview_at"):
+            msg = f"{r['interview_at'].replace('T', ' ')} — {msg}"
+        phone_push(title, msg, PHONE_URL)
+
+
 def run_once(days):
     svc = gmail_service()
     labels = ensure_labels(svc)
@@ -622,6 +852,7 @@ def run_once(days):
     new_ids = [i for i in list_new_message_ids(svc, days) if i not in seen]
     print(f"[{datetime.now():%H:%M:%S}] {len(new_ids)} new candidate emails")
 
+    updates = []  # new job updates this run, pushed to the phone at the end
     for msg_id in new_ids:
         email = fetch_message(svc, msg_id)
         try:
@@ -646,7 +877,9 @@ def run_once(days):
                     companies.append(result["company"])
             svc.users().messages().modify(userId="me", id=msg_id, body={"addLabelIds": add}).execute()
             print(f"  {label:20} {result['company'] or '?'} — {email['subject']}")
-            if result["category"] == "interview":
+            if result["category"] != "not_relevant":
+                updates.append((result, email))
+            if result["category"] == "interview" and IS_MAC:
                 when = result["interview_at"].replace("T", " ")
                 notify(f"Interview: {result['company'] or 'new'}", f"{when} — {result['summary']}" if when else result["summary"])
 
@@ -658,6 +891,7 @@ def run_once(days):
         })
         if result["is_job_related"] and result["company"]:
             mark_company_labeled(msg_id)
+    push_updates(updates)
 
 
 def poll_loop(interval_min, days):
@@ -666,20 +900,161 @@ def poll_loop(interval_min, days):
             state.update(running=True, error=None)
         try:
             run_once(days)
+            with state_lock:
+                state.update(google_ok=True, error_detail=None, error_since=None)
         except Exception as e:  # keep the loop (and dashboard) alive; surface the error in the UI
             print(f"Run failed: {e!r}")
             with state_lock:
-                state["error"] = repr(e)
+                state.update(error=friendly_error(e), error_detail=repr(e))
+                state["error_since"] = state["error_since"] or time.time()
+                if isinstance(e, RefreshError) or getattr(getattr(e, "resp", None), "status", 0) in (401, 403):
+                    state["google_ok"] = False
+        warn_if_expiring()
         try:
             sync_flights()
         except Exception as e:  # flights are extra; don't stop the job sorting over them
             print(f"Flight sync failed: {e!r}")
         sync_calendar()
+        try:
+            sync_briefs()
+        except Exception as e:  # briefs are extra too
+            print(f"Company briefs failed: {e!r}")
         now = time.time()
         with state_lock:
             state.update(running=False, last_run=now, next_run=now + interval_min * 60)
         run_now.wait(timeout=interval_min * 60)
         run_now.clear()
+
+
+# ---------- company briefs ----------
+
+BRIEF_PROMPT = """You prepare a job seeker for an interview. Use web search to research the company \
+(official site, LinkedIn, recent news, the job posting if you can find it), then write a short, factual \
+brief. Use plain, everyday words. If something can't be found, leave that field empty rather than guess.
+
+- about: 2-3 sentences on what the company does and who its customers are.
+- product: one sentence on the main product or service.
+- industry, headquarters, size (rough headcount), founded (year), website (URL), stage (e.g. public, \
+Series C, acquired by X).
+- news: up to 3 short recent items (funding, launches, layoffs, acquisitions), newest first, each with a month/year.
+- roles: one entry per role listed in the request. role = the role's name; if the emails don't name it, \
+give your best short guess (based on the context and the kinds of roles the candidate applies for) \
+followed by " (guessed)". summary = 2-3 sentences on what the job likely \
+involves day to day; stack = likely tools/technologies (from the posting if found, otherwise the \
+company's known stack); talking_points = 2-3 things worth bringing up or asking about in the interview."""
+
+BRIEF_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "about": {"type": "string"},
+        "product": {"type": "string"},
+        "industry": {"type": "string"},
+        "headquarters": {"type": "string"},
+        "size": {"type": "string"},
+        "founded": {"type": "string"},
+        "website": {"type": "string"},
+        "stage": {"type": "string"},
+        "news": {"type": "array", "items": {"type": "string"}},
+        "roles": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "role": {"type": "string"},
+                "summary": {"type": "string"},
+                "stack": {"type": "array", "items": {"type": "string"}},
+                "talking_points": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["role", "summary", "stack", "talking_points"],
+            "additionalProperties": False,
+        }},
+    },
+    "required": ["about", "product", "industry", "headquarters", "size", "founded", "website", "stage", "news", "roles"],
+    "additionalProperties": False,
+}
+BRIEF_MAX_AGE_DAYS = 30  # refresh a company's brief after this long (news goes stale)
+
+
+def interview_companies():
+    """{company: {"roles": [...], "context": [...]}} for every company that sent an interview email."""
+    out = {}
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT company, role, summary, interview_details, sender FROM emails "
+            "WHERE is_job_related = 1 AND category = 'interview' AND company != '' ORDER BY received_at"
+        ).fetchall()
+    for r in rows:
+        c = out.setdefault(r["company"], {"roles": [], "context": []})
+        if r["role"] and r["role"] not in c["roles"]:
+            c["roles"].append(r["role"])
+        c["context"].append(" | ".join(x for x in (r["sender"], r["summary"], r["interview_details"]) if x))
+    for c in out.values():
+        if not c["roles"]:
+            c["roles"] = ["(role not named in the emails — infer it from the context)"]
+    return out
+
+
+def applied_roles(limit=8):
+    """The candidate's most common role titles, a hint for interviews whose emails don't name the role."""
+    with db() as conn:
+        return [r["role"] for r in conn.execute(
+            "SELECT role, COUNT(*) n FROM emails WHERE is_job_related = 1 AND role != '' "
+            "GROUP BY role ORDER BY n DESC LIMIT ?", (limit,))]
+
+
+def write_brief(client, company, info):
+    messages = [{"role": "user", "content": (
+        f"Company: {company}\nRoles: {'; '.join(info['roles'])}\n"
+        f"Roles the candidate applies for in general: {', '.join(applied_roles()) or '(unknown)'}\n\n"
+        "What the interview emails say (for context and to tell which company this is):\n- "
+        + "\n- ".join(info["context"][-8:])
+    )}]
+    for _ in range(4):  # web search can pause a long turn; continue it
+        response = client.beta.messages.create(
+            model=MODEL,
+            max_tokens=16000,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": BRIEF_SCHEMA}},
+            tools=[{"type": "web_search_20260209", "name": "web_search", "max_uses": 6}],
+            system=BRIEF_PROMPT,
+            messages=messages,
+        )
+        if response.stop_reason != "pause_turn":
+            break
+        messages.append({"role": "assistant", "content": response.content})
+    if response.stop_reason in ("refusal", "pause_turn", "max_tokens"):
+        return None
+    text = [b.text for b in response.content if b.type == "text"]
+    return json.loads(text[-1]) if text else None
+
+
+def sync_briefs():
+    """Write a company + role brief for each company you have an interview with (new, new role, or stale)."""
+    companies = interview_companies()
+    with db() as conn:
+        have = {r["company"]: r for r in conn.execute("SELECT company, roles_key, updated_at FROM company_briefs")}
+    stale = (datetime.now(timezone.utc) - timedelta(days=BRIEF_MAX_AGE_DAYS)).isoformat()
+    todo = [(c, info) for c, info in companies.items()
+            if c not in have or have[c]["roles_key"] != json.dumps(sorted(info["roles"]))
+            or (have[c]["updated_at"] or "") < stale]
+    if not todo:
+        return
+    client = anthropic.Anthropic()
+    for company, info in todo:
+        try:
+            brief = write_brief(client, company, info)
+        except anthropic.RateLimitError:
+            print("  rate limited writing briefs; will retry next run")
+            return
+        except (anthropic.APIStatusError, json.JSONDecodeError) as e:
+            print(f"  couldn't write a brief for {company}: {e!r}")
+            continue
+        if brief is None:
+            continue
+        with db() as conn:
+            conn.execute("INSERT OR REPLACE INTO company_briefs VALUES (?, ?, ?, ?)",
+                         (company, json.dumps(brief), json.dumps(sorted(info["roles"])),
+                          datetime.now(timezone.utc).isoformat()))
+        print(f"  wrote company brief: {company}")
 
 
 # ---------- dashboard ----------
@@ -690,9 +1065,11 @@ def dashboard_data():
             "SELECT * FROM emails WHERE is_job_related = 1 ORDER BY received_at DESC"
         )]
         flights = [dict(r) for r in conn.execute("SELECT * FROM flights WHERE depart_at != ''")]
+        briefs = {r["company"]: {**json.loads(r["brief"]), "updated_at": r["updated_at"]}
+                  for r in conn.execute("SELECT * FROM company_briefs")}
     with state_lock:
         s = dict(state)
-    return {"state": s, "emails": rows, "events": s.pop("events"), "flights": flights}
+    return {"state": s, "emails": rows, "events": s.pop("events"), "flights": flights, "briefs": briefs}
 
 
 def lan_ip():
@@ -713,6 +1090,68 @@ def publish_local_name(name, port):
         return
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     atexit.register(proc.terminate)
+
+
+# ---------- sign-in pages ----------
+
+PAGE_TEMPLATE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{{title}} · JobMail</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: dark; --bg:#05070d; --panel:rgba(16,24,40,.72); --text:#e6f1ff; --muted:#7d8ba6;
+          --border:rgba(110,180,255,.16); --accent:#38e8ff; --interview:#2effb0; --declined:#ff3d8b; --tone:var(--{{tone}}); }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; padding:24px 16px; color:var(--text);
+         font:15px/1.55 "Space Grotesk",system-ui,sans-serif; background:
+         radial-gradient(700px 400px at 50% -10%, color-mix(in srgb, var(--tone) 18%, transparent), transparent 70%),
+         linear-gradient(rgba(110,180,255,.045) 1px,transparent 1px) 0 0/40px 40px,
+         linear-gradient(90deg,rgba(110,180,255,.045) 1px,transparent 1px) 0 0/40px 40px, var(--bg); }
+  .card { width:100%; max-width:440px; padding:32px 28px; border:1px solid var(--border); border-radius:20px;
+          background:var(--panel); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); text-align:center;
+          box-shadow:0 20px 60px rgba(0,0,0,.45); animation:rise .35s ease-out; }
+  @keyframes rise { from { opacity:0; transform:translateY(10px); } }
+  .icon { width:64px; height:64px; margin:0 auto 18px; border-radius:50%; display:grid; place-items:center;
+          font:700 30px/1 "Space Grotesk"; color:var(--tone); border:2px solid var(--tone);
+          box-shadow:0 0 24px color-mix(in srgb, var(--tone) 45%, transparent); animation:pop .45s cubic-bezier(.2,1.6,.4,1); }
+  @keyframes pop { from { transform:scale(.4); opacity:0; } }
+  h1 { font-size:22px; margin:0 0 8px; letter-spacing:-.01em; }
+  .muted { color:var(--muted); margin:0 0 22px; }
+  .btn { display:block; width:100%; text-align:center; padding:14px 18px; border:0; border-radius:12px; cursor:pointer; text-decoration:none;
+         font:600 16px "Space Grotesk",sans-serif; color:#04121a; background:linear-gradient(90deg,var(--accent),#7dd3fc);
+         box-shadow:0 0 18px rgba(56,232,255,.35); }
+  .btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--border); box-shadow:none; }
+  .btn:disabled { opacity:.45; cursor:default; }
+  ol { text-align:left; padding:0; margin:0 0 4px; list-style:none; counter-reset:s; }
+  ol li { counter-increment:s; position:relative; padding:0 0 22px 44px; }
+  ol li::before { content:counter(s); position:absolute; left:0; top:-2px; width:30px; height:30px; border-radius:50%;
+                  display:grid; place-items:center; font:600 14px "JetBrains Mono",monospace; color:var(--accent);
+                  border:1px solid var(--border); background:rgba(56,232,255,.08); }
+  ol li b { display:block; margin-bottom:8px; }
+  .hint { color:var(--muted); font-size:13px; margin:0 0 10px; }
+  .row { display:flex; gap:8px; }
+  input { flex:1; min-width:0; padding:13px 14px; border-radius:12px; border:1px solid var(--border); background:rgba(5,7,13,.6);
+          color:var(--text); font:13px "JetBrains Mono",monospace; }
+  input:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px rgba(56,232,255,.15); }
+  .row .btn { width:auto; flex:none; padding:13px 16px; font-size:14px; }
+  code { font:12px "JetBrains Mono",monospace; color:var(--accent); }
+</style></head><body><main class="card">{{body}}</main></body></html>"""
+
+PASTE_STEPS = """<h1 style="margin-bottom:22px">Sign in to Google</h1><ol>
+<li><b>Open Google and allow access</b><a class="btn" href="{{auth_url}}" target="_blank" rel="noopener">Open Google sign-in</a></li>
+<li><b>Copy the address Google sends you to</b><p class="hint">It's a <code>localhost</code> page that won't load. That's expected.
+Copy its full address from the address bar.</p></li>
+<li><b>Paste it here</b><form method="post" action="signin" id="f"><div class="row">
+<input name="url" id="u" placeholder="http://localhost/?state=…" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+<button type="button" class="btn ghost" id="paste" hidden>Paste</button></div>
+<p style="margin:12px 0 0"><button class="btn" id="go" disabled>Finish sign-in</button></p></form></li></ol>
+<script>
+const u=document.getElementById("u"), go=document.getElementById("go"), f=document.getElementById("f"), p=document.getElementById("paste");
+const ok=v=>/^http:\\/\\/localhost[^\\s]*code=/.test(v.trim());
+u.addEventListener("input",()=>{go.disabled=!ok(u.value); if(ok(u.value)) f.requestSubmit();});
+if(navigator.clipboard&&navigator.clipboard.readText){p.hidden=false;
+  p.onclick=async()=>{try{u.value=await navigator.clipboard.readText();u.dispatchEvent(new Event("input"))}catch(e){u.focus()}};}
+</script>"""
+
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -743,11 +1182,51 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _local(self):
+        # Through homedash's /jobs proxy the request comes from 127.0.0.1 but the browser is remote.
+        return self.client_address[0] in ("127.0.0.1", "::1") and not self.headers.get("X-Forwarded-For")
+
+    def _page(self, code, title, body_html, tone="accent"):
+        page = PAGE_TEMPLATE.replace("{{title}}", html.escape(title)).replace("{{tone}}", tone) \
+                            .replace("{{body}}", body_html)
+        self._send(code, page.encode(), "text/html; charset=utf-8")
+
+    def _finish_sign_in(self, callback_url):
+        try:
+            finish_dashboard_sign_in(callback_url)
+        except Exception as e:
+            msg = str(e) or repr(e)
+            if "invalid_grant" in msg or "Mismatching" in type(e).__name__:
+                msg = "That sign-in link was already used or has expired."
+            return self._page(400, "Sign-in didn't work", f'<div class="icon">!</div><h1>Sign-in didn\'t work</h1>'
+                              f'<p class="muted">{html.escape(msg)}</p>'
+                              '<a class="btn" href="signin">Try again</a>', tone="declined")
+        self._page(200, "Signed in", '<div class="icon">✓</div><h1>You\'re signed in</h1>'
+                   '<p class="muted">JobMail is checking your email now. You can close this window.</p>'
+                   '<a class="btn ghost" href="./">Open the dashboard</a>'
+                   '<script>try{window.opener&&window.opener.postMessage("jobmail-signed-in","*")}catch(e){}'
+                   'if(window.opener)setTimeout(()=>window.close(),1500)</script>', tone="interview")
+
     def do_GET(self):
         if not self._authorized():
             return self._deny()
-        path = urlsplit(self.path).path
-        if path == "/":
+        parts = urlsplit(self.path)
+        path = parts.path
+        if path == "/" and "code=" in parts.query and "state=" in parts.query and self._local():
+            self._finish_sign_in(LOCAL_URL + self.path)  # Google sending the browser back after sign-in
+        elif path == "/" and "error=" in parts.query and self._local():  # pressed Cancel at Google
+            self._page(200, "Sign-in cancelled", '<div class="icon">×</div><h1>Sign-in cancelled</h1>'
+                       '<p class="muted">Nothing changed. Email sorting stays paused until you sign in.</p>'
+                       '<a class="btn" href="signin">Sign in to Google</a>', tone="declined")
+        elif path == "/signin":
+            auth_url = start_dashboard_sign_in()
+            if self._local():
+                self.send_response(302)
+                self.send_header("Location", auth_url)
+                self.end_headers()
+            else:  # another device: Google can only send it back to localhost, so have the address pasted here
+                self._page(200, "Sign in to Google", PASTE_STEPS.replace("{{auth_url}}", html.escape(auth_url)))
+        elif path == "/":
             self._send(200, DASHBOARD_PATH.read_bytes(), "text/html; charset=utf-8")
         elif path == "/api/data":
             self._send(200, json.dumps(dashboard_data()).encode(), "application/json")
@@ -760,6 +1239,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/run":
             run_now.set()
             self._send(202, b"{}", "application/json")
+        elif self.path == "/signin":
+            from urllib.parse import parse_qs
+            length = int(self.headers.get("Content-Length") or 0)
+            pasted = parse_qs(self.rfile.read(length).decode()).get("url", [""])[0].strip()
+            if not pasted.startswith("http://localhost") or "code=" not in pasted:
+                return self._page(400, "Not the right address", '<div class="icon">!</div><h1>Not the right address</h1>'
+                                  '<p class="muted">Paste the address that starts with <code>http://localhost</code> '
+                                  'and contains <code>code=</code>.</p><a class="btn" href="signin">Start over</a>',
+                                  tone="declined")
+            self._finish_sign_in(pasted)
         else:
             self._send(404, b"not found", "text/plain")
 
@@ -794,19 +1283,25 @@ def main():
         run_once(args.days)
         return
 
-    google_creds()  # do the OAuth browser flow up front, before going into the background loop
+    suffix = "" if args.port == 80 else f":{args.port}"
+    global LOCAL_URL, PHONE_URL
+    LOCAL_URL = f"http://localhost{suffix}"
+    on_lan = args.host != "127.0.0.1"
+    PHONE_URL = f"http://{lan_ip()}{suffix}/?view=recent" if on_lan else None
+    try:
+        google_creds()  # do the OAuth browser flow up front, before going into the background loop
+    except SignInNeeded as e:  # keep running; the dashboard has a Sign in button
+        print(e)
     state["interval"] = args.interval
     threading.Thread(target=poll_loop, args=(args.interval, args.days), daemon=True).start()
 
     # Exit cleanly on `kill`/`systemctl stop` so atexit stops the .local announcer too.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     Handler.password = os.environ.get("DASHBOARD_PASSWORD", "")
-    on_lan = args.host != "127.0.0.1"
     server = ThreadingHTTPServer((args.host, args.port), Handler)
-    suffix = "" if args.port == 80 else f":{args.port}"
-    url = f"http://localhost{suffix}"
+    url = LOCAL_URL
     print(f"Dashboard: {url}  (checking Gmail every {args.interval} min)")
-    if args.alert_time and IS_MAC:
+    if args.alert_time and (IS_MAC or phone_configured()):
         threading.Thread(target=daily_alert_loop, args=(args.alert_time, url), daemon=True).start()
         print(f"Daily alert at {args.alert_time}")
     if on_lan:
@@ -821,3 +1316,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

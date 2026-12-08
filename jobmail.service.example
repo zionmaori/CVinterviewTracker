@@ -1,0 +1,19 @@
+# Linux: run JobMail as a systemd service.
+# Replace YOUR_USER and /path/to/CVintervieweTracker, then see README.md "Start automatically".
+[Unit]
+Description=Job application email tracker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_USER
+WorkingDirectory=/path/to/CVintervieweTracker
+ExecStart=/path/to/CVintervieweTracker/.venv/bin/python -u jobmail.py --no-browser
+Restart=always
+RestartSec=30
+# Lets the dashboard use port 80 (DASHBOARD_PORT=80) without root
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

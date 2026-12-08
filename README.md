@@ -4,14 +4,23 @@ Checks your Gmail every few minutes and uses Claude to spot emails about your jo
 
 | Category | Gmail label |
 |---|---|
-| Interview invite / assessment / offer | `Jobs/Interview` (+ macOS notification) |
+| Interview invite / assessment / offer | `Jobs/Interview` (+ notification) |
 | Rejection | `Jobs/Declined` |
 | Position closed, filled, on hold, withdrawn | `Jobs/Not Relevant` |
 | Application received / still reviewing | `Jobs/Under Review` |
 
-Each email also gets a company label (`Jobs/Companies/<name>`). The dashboard's calendar shows the interviews found in your emails, your flights (picked out of airline booking emails from the last year), and the upcoming events from your Google Calendar. A pop-up every morning lists the last 24 hours of job emails. Job alerts, newsletters and unrelated mail are left alone.
+Each email also gets a company label (`Jobs/Companies/<name>`). Job alerts, newsletters and unrelated mail are left alone.
 
-> **Requirements:** macOS (it uses macOS notifications, pop-ups and Bonjour), Python 3.10+, a Gmail account, and an Anthropic API key. Everything runs on your own Mac. Your emails go only to Gmail and to the Anthropic API.
+The dashboard has:
+
+- **Pipeline:** every application, grouped by stage, with a one-line summary and the next step.
+- **Calendar:** interviews found in your emails, your flights (picked out of airline booking emails from the last year), and upcoming events from your Google Calendar.
+- **Company briefs:** for each company you're interviewing with, Claude searches the web and writes a short brief (what they do, size, stage, recent news, the tech stack and talking points for your role). Briefs refresh every 30 days.
+- **Google sign-in button:** when Google's sign-in expires, you renew it from the dashboard, even when the app runs headless on a server.
+
+Every morning you get a summary of the last day's job emails: a pop-up on macOS, or a phone push on Linux (via Home Assistant, optional).
+
+> **Requirements:** macOS or Linux, Python 3.10+, a Gmail account, and an Anthropic API key. Everything runs on your own machine. Your emails go only to Gmail and to the Anthropic API.
 
 ---
 
@@ -94,7 +103,9 @@ On the first run (next step), a browser window opens and asks you to sign in to 
 
 The sign-in is saved to `token.json`, so you only do it once.
 
-> **Signed out after 7 days?** Google expires the sign-in for apps in *Testing* mode after about a week. When this happens, the log shows an `invalid_grant` error. Run the app again in a terminal and it asks you to sign in. On a computer with no screen (e.g. a Raspberry Pi), it prints a link: open it on your phone or laptop, allow access, then copy the address of the page that fails to load (`http://localhost:1/?...`) and paste it into the terminal. To stop this happening every week, publish the app (*OAuth consent screen → Publish app*). You don't need verification for personal use.
+**No browser on this machine** (e.g. a server or Raspberry Pi)? Run the app once in a terminal: it prints a Google link to open on any device, and you paste back the address Google sends you to.
+
+> **Signed out after 7 days?** Google expires the sign-in for apps in *Testing* mode after about a week. The dashboard warns you a day before and shows a **Sign in to Google** button when it expires. You can also delete `token.json` and run the app again. If you publish your Google app (step 4.2), set `GOOGLE_SIGNIN_DAYS=0` in `.env`.
 
 ## 5. Run it
 
@@ -111,14 +122,20 @@ The dashboard opens at http://localhost:8765. You can also run `./open_dashboard
 
 ## Settings (`.env`)
 
+All settings are optional except the API key. See `.env.example`.
+
 | Setting | Default | What it does |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | — | Required. |
-| `DAILY_ALERT_TIME` | `09:00` | Time of the daily "last 24 hours" pop-up. Leave empty to turn it off. |
+| `DAILY_ALERT_TIME` | `09:00` | Time of the daily summary. Leave empty to turn it off. |
 | `DASHBOARD_PORT` | `8765` | Dashboard port. |
-| `DASHBOARD_HOST` | `127.0.0.1` | Set to `0.0.0.0` so other devices on your Wi-Fi can open the dashboard. |
-| `DASHBOARD_NAME` | — | Publishes the dashboard as `http://<name>.local` on your network. |
-| `DASHBOARD_PASSWORD` | — | Password that other devices must enter (any username works; your own Mac never asks). |
+| `DASHBOARD_HOST` | `127.0.0.1` | Set to `0.0.0.0` so other devices on your network can open the dashboard. |
+| `DASHBOARD_NAME` | — | Publishes the dashboard as `http://<name>.local` (Bonjour on macOS, `avahi-utils` on Linux). |
+| `DASHBOARD_PASSWORD` | — | Password that other devices must enter (any username works; this machine never asks). |
+| `GOOGLE_SIGNIN_DAYS` | `7` | How long a Google sign-in lasts, for the expiry warning. `0` once your Google app is published. |
+| `HA_URL` | `http://127.0.0.1:8123` | Home Assistant address, for phone notifications. |
+| `HA_TOKEN` | — | Home Assistant long-lived access token. |
+| `HA_NOTIFY` | — | Home Assistant notify service, e.g. `mobile_app_my_phone`. |
 
 ### Open it from your phone or other computers
 
@@ -129,22 +146,62 @@ DASHBOARD_NAME=jobs
 DASHBOARD_PASSWORD=pick-something
 ```
 
-Other devices on the same Wi-Fi can then open **http://jobs.local**. If `.local` names don't work on a device, use the Mac's IP address instead (it's printed when the app starts).
+Other devices on the same network can then open **http://jobs.local**. If `.local` names don't work on a device, use the machine's IP address instead (it's printed when the app starts).
 
-## Start automatically at login (optional)
+### Phone notifications (Linux)
 
-1. Run the app once by hand so that `token.json` exists.
-2. Open `com.zmaori.jobmail.plist` and **replace every `/Users/zmaori/Projects/CVintervieweTracker` with the path to your own copy** (run `pwd` in the project folder to get it). You can also rename the file and its `Label`, for example to `com.yourname.jobmail`.
-3. Load it:
+On macOS, notifications use the built-in notification center. On Linux, the app can push to your phone through the [Home Assistant](https://www.home-assistant.io/) companion app:
 
-   ```sh
-   cp com.zmaori.jobmail.plist ~/Library/LaunchAgents/
-   launchctl load ~/Library/LaunchAgents/com.zmaori.jobmail.plist
+1. In Home Assistant, open your profile → **Security** → create a **long-lived access token**.
+2. Find your phone's notify service under **Developer tools → Actions** (it looks like `notify.mobile_app_<phone>`).
+3. Add to `.env`:
+
+   ```
+   HA_TOKEN=your-token
+   HA_NOTIFY=mobile_app_<phone>
    ```
 
-From then on the app runs in the background. Logs go to `jobmail.log`. To stop it: `launchctl unload ~/Library/LaunchAgents/com.zmaori.jobmail.plist`.
+You then get a push for each new job update, the daily summary, and a warning when the Google sign-in is about to expire. Set `DASHBOARD_HOST=0.0.0.0` too, so tapping a notification opens the dashboard.
+
+## Start automatically (optional)
+
+Run the app once by hand first, so that `token.json` exists.
+
+### macOS (launchd)
+
+1. Copy the template and replace every `/path/to/CVintervieweTracker` with your folder (run `pwd` in the project folder):
+
+   ```sh
+   cp jobmail.plist.example ~/Library/LaunchAgents/local.jobmail.plist
+   ```
+
+2. Load it:
+
+   ```sh
+   launchctl load ~/Library/LaunchAgents/local.jobmail.plist
+   ```
+
+Logs go to `jobmail.log`. To stop it: `launchctl unload ~/Library/LaunchAgents/local.jobmail.plist`.
 
 Tip: in Safari, open http://localhost:8765 and choose *File → Add to Dock* to get a dashboard app icon.
+
+### Linux (systemd)
+
+1. Copy the template and replace `YOUR_USER` and `/path/to/CVintervieweTracker`:
+
+   ```sh
+   sudo cp jobmail.service.example /etc/systemd/system/jobmail.service
+   sudo nano /etc/systemd/system/jobmail.service
+   ```
+
+2. Start it:
+
+   ```sh
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now jobmail
+   ```
+
+Logs: `journalctl -u jobmail -f`. To stop it: `sudo systemctl disable --now jobmail`.
 
 ## Troubleshooting
 
@@ -153,24 +210,26 @@ Tip: in Safari, open http://localhost:8765 and choose *File → Add to Dock* to 
 | `Missing credentials.json` | Do step 4.3 and put the file next to `jobmail.py`. |
 | `Set ANTHROPIC_API_KEY in .env` | Do step 3. |
 | "Access blocked … has not completed the Google verification process" | Add your Gmail address as a test user (step 4.2, part 5). |
-| `invalid_grant` / `Token has been expired or revoked` | Delete `token.json` and run again. |
+| Dashboard says Google sign-in expired / `invalid_grant` | Click **Sign in to Google** on the dashboard, or delete `token.json` and run again. |
 | `Gmail API has not been used in project … or it is disabled` | Enable the Gmail API (step 4.1) in the **same** project as your OAuth client. |
 | Calendar tab says "Google Calendar not synced" | Enable the **Google Calendar API** (step 4.1, part 4). The calendar syncs again on the next check, or click **Check now**. Email sorting keeps working while the calendar is off. |
 | Want to re-sort everything from scratch | Stop the app and delete `jobmail.db`. Gmail labels that were already added stay. |
-| Port already in use | The app is already running (maybe via launchd). Open the dashboard instead, or set a different `DASHBOARD_PORT`. |
+| Port already in use | The app is already running (maybe as a service). Open the dashboard instead, or set a different `DASHBOARD_PORT`. |
 
 ## Files
 
 | File | In git? | What it is |
 |---|---|---|
-| `jobmail.py` | yes | The app: Gmail polling, Claude sorting, dashboard server. |
+| `jobmail.py` | yes | The app: Gmail polling, Claude sorting, company briefs, dashboard server. |
 | `dashboard.html` | yes | The dashboard page. |
+| `requirements.txt` | yes | Python dependencies. |
 | `.env.example` | yes | Template for `.env`. |
 | `open_dashboard.sh` | yes | Starts the app if needed and opens the dashboard. |
-| `com.zmaori.jobmail.plist` | yes | launchd file for starting at login. |
+| `jobmail.plist.example` | yes | macOS launchd template for starting at login. |
+| `jobmail.service.example` | yes | Linux systemd template. |
 | `.env` | **no** | Your API key and settings. |
 | `credentials.json` | **no** | Your Google OAuth client. |
-| `token.json` | **no** | Your Google sign-in (Gmail + Calendar). |
+| `token.json`, `.google_signin` | **no** | Your Google sign-in (Gmail + Calendar) and when it was made. |
 | `jobmail.db`, `jobmail.log`, `.daily_alert` | **no** | Your local data. |
 
 **Never commit `.env`, `credentials.json` or `token.json`.** They give access to your Anthropic account and your Gmail. They're already in `.gitignore`.

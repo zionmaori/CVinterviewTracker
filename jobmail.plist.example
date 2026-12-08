@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS: start JobMail at login. Replace /path/to/CVintervieweTracker with your folder (run `pwd` there). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.jobmail</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/CVintervieweTracker/.venv/bin/python</string>
+    <string>/path/to/CVintervieweTracker/jobmail.py</string>
+    <string>--no-browser</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/path/to/CVintervieweTracker/jobmail.log</string>
+  <key>StandardErrorPath</key><string>/path/to/CVintervieweTracker/jobmail.log</string>
+</dict>
+</plist>

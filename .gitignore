@@ -1,8 +1,28 @@
+# Python
 .venv/
+venv/
+__pycache__/
+*.pyc
+
+# Secrets (never commit)
+.env
+.env.*
+!.env.example
 credentials.json
 token.json
+.google_signin
+
+# Local data
 jobmail.db
+jobmail.db-*
 *.log
-.env
 .daily_alert
-__pycache__/
+
+# Backups and stray files
+*.bak
+*.bak*
+*~
+.DS_Store
+id_*
+yes
+yes.pub
