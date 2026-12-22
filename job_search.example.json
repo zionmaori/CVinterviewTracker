@@ -1,0 +1,9 @@
+{
+  "titles": ["devops", "sre", "site reliability", "platform engineer", "infrastructure engineer"],
+  "skip_titles": ["junior", "student", "intern", "director", "vp"],
+  "places": ["Tel Aviv", "Ramat Gan", "Herzliya"],
+  "on_site": false,
+  "skills": ["Kubernetes", "Docker", "Terraform", "Linux", "Python", "AWS"],
+  "min_skills": 3,
+  "flag": ["GCP", "Azure"]
+}

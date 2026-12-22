@@ -18,7 +18,8 @@ jobmail.db-*
 *.log
 .daily_alert
 
-# Your job profile (personal)
+# Your job search (personal)
+job_search.json
 job_profile.md
 
 # Backups and stray files

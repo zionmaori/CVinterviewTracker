@@ -14,7 +14,7 @@ Each email also gets a company label (`Jobs/Companies/<name>`). Job alerts, news
 The dashboard has:
 
 - **Pipeline:** every application, grouped by stage, with a one-line summary and the next step.
-- **Matches:** new openings that suit you, found by an hourly web search (optional, see [Job search](#job-search-optional)).
+- **Matches:** new openings that suit you, found every hour in free job sources (optional, see [Job search](#job-search-optional)).
 - **Calendar:** interviews found in your emails, your flights (picked out of airline booking emails from the last year), and upcoming events from your Google Calendar.
 - **Company briefs:** for each company you're interviewing with, Claude searches the web and writes a short brief (what they do, size, stage, recent news, the tech stack and talking points for your role). Briefs refresh every 30 days.
 - **Google sign-in button:** when Google's sign-in expires, you renew it from the dashboard, even when the app runs headless on a server.
@@ -166,32 +166,43 @@ You then get a push for each new job update, the daily summary, and a warning wh
 
 ## Job search (optional)
 
-Claude can search the web every hour for new openings that suit you. Good ones show up in the **Matches** tab with a fit score, the reason and the main gap, and you get a notification for each.
+The app can check free job sources every hour and show new openings that suit you in the **Matches** tab, with a notification for each. It compares words and uses no AI, so it adds nothing to your Anthropic bill.
 
-1. Copy the example profile and describe what you're looking for. `job_profile.md` is git-ignored. Leave out your name and contact details; the search doesn't need them.
+| Source | What it gives |
+|---|---|
+| Company career boards | The full listing, from the companies in `job_boards.txt`. |
+| [SecretHunter](https://secrethunter.io) | New job titles from thousands of Israeli companies. Only the title and a link, so open the listing to check the rest. |
+| LinkedIn job alerts | The jobs LinkedIn emails to your Gmail. Create the alerts on LinkedIn first. |
+
+1. Copy the example and edit it. `job_search.json` is git-ignored.
 
    ```sh
-   cp job_profile.example.md job_profile.md
+   cp job_search.example.json job_search.json
    ```
 
-2. Try one search and see what it costs:
+   | Setting | What it does |
+   |---|---|
+   | `titles` | Keep openings with one of these in the title. |
+   | `skip_titles` | Drop openings with one of these in the title. |
+   | `places` | Cities you'd work in. Listings that only say "Israel" are kept too. |
+   | `on_site` | `true` to keep fully on-site jobs. |
+   | `skills` | Looked for in the listing. The match score is the share of these it mentions. |
+   | `min_skills` | Drop listings that mention fewer of your skills than this. |
+   | `flag` | Requirements to point out on the match, such as tools you don't know well. |
+
+2. Try one search:
 
    ```sh
    .venv/bin/python jobmail.py --search-once
    ```
 
-3. Restart the app. It now searches every hour.
+3. Restart the app.
 
-Companies that emailed you about an application in the last 180 days are skipped. So are listings it already showed you.
+**LinkedIn:** search for jobs on LinkedIn, set your filters and turn on the job alert with email delivery. Don't point automated tools at LinkedIn itself: it doesn't allow that and can restrict your account.
 
-**Cost:** every search is billed to your Anthropic API key: $0.01 per web search (up to 4 each time) plus the tokens Claude reads and writes. The Matches tab shows an estimate of this month's cost. Searching pauses when it reaches `JOB_SEARCH_BUDGET` (default $40). The check happens before each search, so the last one can go slightly over.
+**Adding a company:** add a line to `job_boards.txt`. For `https://boards.greenhouse.io/acme` write `greenhouse acme`; for `https://www.comeet.com/jobs/acme/12.345` write `comeet acme/12.345`.
 
-| Setting | Default | What it does |
-|---|---|---|
-| `JOB_SEARCH_BUDGET` | `40` | US dollars per calendar month (UTC). |
-| `JOB_SEARCH_INTERVAL` | `60` | Minutes between searches, at least 15. |
-| `JOB_SEARCH_MIN_SCORE` | `70` | Lowest fit score to keep, 0-100. |
-| `JOB_SEARCH_MODEL` | `claude-haiku-5-5` | `claude-sonnet-5-6` judges fit better but costs about four times more per search. |
+Roles you applied for in the last 180 days are skipped when the source names the company, and so are listings it already showed you. A different role at the same company is shown with a note about your earlier application. Set `JOB_SEARCH_INTERVAL` in `.env` to change the 60 minutes between searches.
 
 ## Start automatically (optional)
 
@@ -252,14 +263,15 @@ Logs: `journalctl -u jobmail -f`. To stop it: `sudo systemctl disable --now jobm
 |---|---|---|
 | `jobmail.py` | yes | The app: Gmail polling, Claude sorting, company briefs, dashboard server. |
 | `dashboard.html` | yes | The dashboard page. |
-| `job_profile.example.md` | yes | Template for `job_profile.md`. |
+| `job_search.example.json` | yes | Template for `job_search.json`. |
+| `job_boards.txt` | yes | Company career boards the job search reads. |
 | `requirements.txt` | yes | Python dependencies. |
 | `.env.example` | yes | Template for `.env`. |
 | `open_dashboard.sh` | yes | Starts the app if needed and opens the dashboard. |
 | `jobmail.plist.example` | yes | macOS launchd template for starting at login. |
 | `jobmail.service.example` | yes | Linux systemd template. |
 | `.env` | **no** | Your API key and settings. |
-| `job_profile.md` | **no** | What the job search looks for. |
+| `job_search.json` | **no** | What the job search looks for. |
 | `credentials.json` | **no** | Your Google OAuth client. |
 | `token.json`, `.google_signin` | **no** | Your Google sign-in (Gmail + Calendar) and when it was made. |
 | `jobmail.db`, `jobmail.log`, `.daily_alert` | **no** | Your local data. |

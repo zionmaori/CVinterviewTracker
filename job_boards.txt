@@ -1,0 +1,62 @@
+# Company career boards read by the job search, one per line. See README.md "Job search".
+#   greenhouse <board>      from https://boards.greenhouse.io/<board>
+#   comeet <name>/<id>      from https://www.comeet.com/jobs/<name>/<id>
+
+greenhouse aidocmedical
+greenhouse appsflyer
+greenhouse axonius
+greenhouse bigid
+greenhouse catonetworks
+greenhouse cymulate
+greenhouse datarails
+greenhouse doitintl
+greenhouse drweng
+greenhouse fireblocks
+greenhouse forter
+greenhouse gongio
+greenhouse island
+greenhouse jfrog
+greenhouse legitsecurity
+greenhouse nebius
+greenhouse nice
+greenhouse optimove
+greenhouse orcasecurity
+greenhouse payoneer
+greenhouse riskified
+greenhouse sentinellabs
+greenhouse similarweb
+greenhouse taboola
+greenhouse torq
+greenhouse transmitsecurity
+greenhouse via
+greenhouse wizinc
+greenhouse yotpo
+
+comeet Claroty/F2.004
+comeet algosec/71.006
+comeet aquasec/91.001
+comeet biocatch/03.00E
+comeet buyme/B2.008
+comeet clinch/42.007
+comeet comm-it/76.008
+comeet dbank/F8.004
+comeet dreamgroup/99.002
+comeet drivenets/72.006
+comeet eitanmedical/C6.00F
+comeet fullpath/54.002
+comeet i4DM/85.006
+comeet immunai/37.009
+comeet infinidat/D6.003
+comeet jeenai/DA.008
+comeet joinattil/38.00A
+comeet kelatechnologies/2A.007
+comeet linxsecurity/99.00C
+comeet noma_security/3A.005
+comeet pango/59.002
+comeet personetics/83.00A
+comeet rapyd/73.00E
+comeet riverside/66.009
+comeet team8/61.003
+comeet vastdata/43.001
+comeet webbing/46.00E
+comeet weski/F8.00C
