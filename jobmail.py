@@ -1072,6 +1072,8 @@ def sync_briefs():
 # Matches are kept apart from `emails`: they aren't applications, so they stay out of the pipeline.
 
 PROFILE_PATH = ROOT / "job_profile.md"
+SEARCH_MODEL = "claude-haiku-5-5"  # hourly searches add up; Opus would cost about 7 times more
+SEARCH_BUDGET = 40  # dollars per month
 MATCH_REPEAT_DAYS = 60  # the same role at the same company isn't reported again within this time
 APPLIED_SKIP_DAYS = 180  # companies that emailed about an application this recently are skipped
 SEARCH_USD = 0.01  # web search fee per search, on top of tokens
@@ -1254,11 +1256,11 @@ def notify_matches(matches):
 
 def run_job_search():
     """Search once, unless this month's budget is used up. Every run is logged with what it cost."""
-    budget = env_number("JOB_SEARCH_BUDGET", 20)
+    budget = env_number("JOB_SEARCH_BUDGET", SEARCH_BUDGET)
     if month_spend() >= budget:
         print(f"Job search paused: this month's ${budget:g} budget is used up", flush=True)
         return []
-    model = os.environ.get("JOB_SEARCH_MODEL", "").strip() or MODEL
+    model = os.environ.get("JOB_SEARCH_MODEL", "").strip() or SEARCH_MODEL
     spent, kept, error = [], [], None
     try:
         found, pages = search_jobs(anthropic.Anthropic(), model, PROFILE_PATH.read_text(encoding="utf-8"),
@@ -1294,7 +1296,7 @@ def job_search_loop():
     while True:
         try:
             if PROFILE_PATH.exists() and time.time() >= next_search_at() \
-                    and month_spend() < env_number("JOB_SEARCH_BUDGET", 20):
+                    and month_spend() < env_number("JOB_SEARCH_BUDGET", SEARCH_BUDGET):
                 run_job_search()
         except Exception as e:  # keep the loop alive
             print(f"Job search error: {e!r}", flush=True)
@@ -1307,7 +1309,7 @@ def job_search_data():
             "SELECT * FROM matches WHERE dismissed = 0 ORDER BY found_at DESC, score DESC LIMIT 200")]
         last = conn.execute("SELECT ran_at, error FROM search_runs ORDER BY ran_at DESC LIMIT 1").fetchone()
     return matches, {"on": PROFILE_PATH.exists(), "last_run": last and last["ran_at"], "error": last and last["error"],
-                     "spent": round(month_spend(), 2), "budget": env_number("JOB_SEARCH_BUDGET", 20)}
+                     "spent": round(month_spend(), 2), "budget": env_number("JOB_SEARCH_BUDGET", SEARCH_BUDGET)}
 
 
 # ---------- dashboard ----------

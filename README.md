@@ -184,14 +184,14 @@ Claude can search the web every hour for new openings that suit you. Good ones s
 
 Companies that emailed you about an application in the last 180 days are skipped. So are listings it already showed you.
 
-**Cost:** every search is billed to your Anthropic API key: $0.01 per web search (up to 4 each time) plus the tokens Claude reads and writes. The Matches tab shows an estimate of this month's cost. Searching pauses when it reaches `JOB_SEARCH_BUDGET` (default $20). The check happens before each search, so the last one can go slightly over.
+**Cost:** every search is billed to your Anthropic API key: $0.01 per web search (up to 4 each time) plus the tokens Claude reads and writes. The Matches tab shows an estimate of this month's cost. Searching pauses when it reaches `JOB_SEARCH_BUDGET` (default $40). The check happens before each search, so the last one can go slightly over.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `JOB_SEARCH_BUDGET` | `20` | US dollars per calendar month (UTC). |
+| `JOB_SEARCH_BUDGET` | `40` | US dollars per calendar month (UTC). |
 | `JOB_SEARCH_INTERVAL` | `60` | Minutes between searches, at least 15. |
 | `JOB_SEARCH_MIN_SCORE` | `70` | Lowest fit score to keep, 0-100. |
-| `JOB_SEARCH_MODEL` | the email model | `claude-haiku-5-5` costs far less; `claude-sonnet-5-6` is in between. |
+| `JOB_SEARCH_MODEL` | `claude-haiku-5-5` | `claude-sonnet-5-6` judges fit better but costs about four times more per search. |
 
 ## Start automatically (optional)
 
