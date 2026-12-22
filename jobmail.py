@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 from datetime import datetime, timedelta, timezone
@@ -246,6 +247,8 @@ def init_db():
                 gaming_note TEXT, dismissed INTEGER DEFAULT 0
             )"""
         )
+        if "source" not in {r["name"] for r in conn.execute("PRAGMA table_info(matches)")}:
+            conn.execute("ALTER TABLE matches ADD COLUMN source TEXT")
         conn.execute("CREATE TABLE IF NOT EXISTS listings_seen (id TEXT PRIMARY KEY, seen_at TEXT)")
         conn.execute("CREATE TABLE IF NOT EXISTS alert_emails (id TEXT PRIMARY KEY, jobs INTEGER)")
         conn.execute("CREATE TABLE IF NOT EXISTS search_runs (ran_at TEXT, found INTEGER, error TEXT)")
@@ -1196,8 +1199,57 @@ def title_from_slug(slug):
     return " ".join(fixed.get(w.lower(), w.capitalize()) for w in words)
 
 
+def open_listing(company, number):
+    """The full listing from the company's own public board, given SecretHunter's id for it. None if it isn't there."""
+    def get(url):
+        try:
+            return json.loads(web_get(url))
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 401, 403, 404, 410):  # not that company's board; anything else is tried again later
+                return None
+            raise
+
+    name = company.replace("-", " ").title().replace("dotcom", ".com")
+    if re.fullmatch(r"744\d{12}", number):  # SmartRecruiters
+        job = get(f"https://api.smartrecruiters.com/v1/companies/{company.replace('-', '')}/postings/{number}")
+        if job:
+            loc, sections = job.get("location") or {}, (job.get("jobAd") or {}).get("sections") or {}
+            text = "\n".join(_html_to_text(x.get("text") or "") for x in sections.values())
+            mode = "Remote" if loc.get("remote") else "Hybrid" if loc.get("hybrid") else guess_work_mode(text)
+            return {"company": (job.get("company") or {}).get("name") or name, "role": job["name"], "location": loc.get("city") or "",
+                    "work_mode": mode, "url": job.get("postingUrl") or f"https://jobs.smartrecruiters.com/{company.replace('-', '')}/{number}",
+                    "posted": (job.get("releasedDate") or "")[:10], "text": text}
+    elif number.isdigit():  # Greenhouse
+        job = get(f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs/{number}")
+        if job:
+            place, text = (job.get("location") or {}).get("name", ""), _html_to_text(html.unescape(job.get("content") or ""))
+            return {"company": job.get("company_name") or name, "role": job["title"], "location": place,
+                    "work_mode": guess_work_mode(f"{place}\n{text}"), "url": job["absolute_url"],
+                    "posted": (job.get("first_published") or "")[:10], "text": text}
+    else:  # a long id with dashes: Lever or Ashby
+        modes = {"hybrid": "Hybrid", "remote": "Remote", "onsite": "On-site"}
+        job = get(f"https://api.lever.co/v0/postings/{company}/{number}")
+        if job:
+            text = "\n".join([job.get("descriptionPlain") or "", *(f"{x.get('text')}\n{_html_to_text(x.get('content') or '')}"
+                                                                  for x in job.get("lists") or []), job.get("additionalPlain") or ""])
+            return {"company": name, "role": job["text"], "location": (job.get("categories") or {}).get("location") or "",
+                    "work_mode": modes.get((job.get("workplaceType") or "").replace("-", "").lower()) or guess_work_mode(text),
+                    "url": job["hostedUrl"], "posted": "", "text": text}
+        for board in dict.fromkeys((company, company.replace("dotcom", ".com"), f"{company}-careers")):  # usual Ashby names
+            jobs = (get(f"https://api.ashbyhq.com/posting-api/job-board/{board}") or {}).get("jobs") or []
+            job = next((x for x in jobs if x.get("id") == number), None)
+            if not job:
+                continue
+            text = job.get("descriptionPlain") or ""
+            return {"company": name, "role": job["title"], "location": job.get("location") or "",
+                    "work_mode": modes.get((job.get("workplaceType") or "").lower()) or guess_work_mode(text),
+                    "url": job["jobUrl"], "posted": (job.get("publishedAt") or "")[:10], "text": text}
+    return None
+
+
 def read_secret_hunter(want, seen):
-    """New DevOps-like titles in SecretHunter's public index of job pages. The index holds no text or place."""
+    """New DevOps-like titles in SecretHunter's public index of job pages. The index holds no text or place,
+    so listings that name a company's own board are opened there. The rest stay as titles only."""
     since = (datetime.now() - timedelta(days=INDEX_DAYS)).strftime("%Y-%m-%d")
     pages = re.findall(r"<loc>([^<]+)</loc>", web_get(SECRET_HUNTER))
     for page in (html.unescape(p) for p in pages if "type=jobs" in p):
@@ -1211,9 +1263,16 @@ def read_secret_hunter(want, seen):
                 continue
             at = re.search(r"-at-(.+)-\d{7,}$", source_id)
             named = at or re.match(r"(.+?)-(?:\d{7,}|[0-9a-f]{8}-[0-9a-f-]{27})$", source_id)
-            company = named.group(1).replace("-", " ").title() if named else ""
-            yield {"key": key, "company": company, "role": title_from_slug(slug), "location": "", "work_mode": "",
-                   "url": html.unescape(url), "posted": day, "text": None}
+            company = named.group(1) if named else ""
+            full = None
+            if company and not at:  # with "-at-" the number is LinkedIn's, and LinkedIn isn't read
+                try:
+                    full = open_listing(company, source_id[len(company) + 1:])
+                except Exception as e:  # left out of listings_seen, so the next read tries again
+                    print(f"  couldn't open {source_id}: {e!r}", flush=True)
+                    continue
+            yield {"company": company.replace("-", " ").title(), "role": title_from_slug(slug), "location": "", "work_mode": "",
+                   "url": html.unescape(url), "posted": "", "text": None, **(full or {}), "key": key}
 
 
 def parse_alert(text):
@@ -1270,6 +1329,8 @@ def judge(want, job):
     """Fill in score, why and gap from the listing's words. None if it doesn't fit."""
     if job["work_mode"] == "On-site" and not want["on_site"]:
         return None
+    if job["location"] and not place_fits(want, job["location"], job["work_mode"]):
+        return None
     gaps = []
     if job["text"] is None:  # only a title, no listing text to compare with
         score, why = None, "The title fits. Open the listing to check the requirements."
@@ -1299,20 +1360,11 @@ def recent_applications():
     return out
 
 
-def save_match(match, applied):
-    """Save a match unless you already applied for that role or were shown it. True if it's new."""
+def save_match(match):
+    """Save a match unless you were already shown it. True if it's new."""
     company, role = company_key(match["company"]), norm_name(match["role"])
     if not re.match(r"https?://[^\s/]+", match["url"]):
         return False
-    before = applied.get(company, []) if company else []
-    if before:
-        # "DevOps Engineer" and "Senior DevOps Engineer" count as the same role; an unnamed one could be any.
-        named = [norm_name(r) for r, _ in before if r]
-        if not named or any(f" {r} " in f" {role} " or f" {role} " in f" {r} " for r in named):
-            return False
-        old_role, category = next((r, c) for r, c in before if r)
-        note = f"You applied here before for {old_role} ({CATEGORY_NAMES.get(category, category).lower()})."
-        match["gap"] = f"{note} {match['gap']}".strip()
     since = (datetime.now(timezone.utc) - timedelta(days=MATCH_REPEAT_DAYS)).isoformat()
     with db() as conn:
         for m in conn.execute("SELECT company, role FROM matches WHERE found_at >= ?", (since,)):
@@ -1320,10 +1372,23 @@ def save_match(match, applied):
                 return False
         return bool(conn.execute(
             """INSERT OR IGNORE INTO matches (id, found_at, company, role, location, work_mode, url,
-                posted, score, why, gap, gaming_note)
+                posted, score, why, gap, gaming_note, source)
                VALUES (:key, :found_at, :company, :role, :location, :work_mode, :url,
-                :posted, :score, :why, :gap, :gaming_note)""",
+                :posted, :score, :why, :gap, :gaming_note, :source)""",
             {**match, "found_at": datetime.now(timezone.utc).isoformat()}).rowcount)
+
+
+def applied_for(match, applied):
+    """True if you applied for this role. "DevOps Engineer" and "Senior DevOps Engineer" count as the same role."""
+    before = applied.get(company_key(match["company"]), []) if match["company"] else []
+    named, role = [norm_name(r) for r, _ in before if r], norm_name(match["role"])
+    # An application that doesn't name its role could be for any.
+    return bool(before) and (not named or any(f" {r} " in f" {role} " or f" {role} " in f" {r} " for r in named))
+
+
+def title_only(match):
+    """True when nothing but the title is known. These are listed last and send no notification."""
+    return match["score"] is None and not match["location"]
 
 
 def notify_matches(matches):
@@ -1337,6 +1402,9 @@ def notify_matches(matches):
         return notify(f"🔎 {len(matches)} new job matches", "\n".join(lines), url)
     for m, name in zip(matches, names):
         notify(f"🔎 {name}", " · ".join(filter(None, (m["location"], m["work_mode"], m["why"]))), url)
+
+
+SOURCE_NAMES = {read_greenhouse: "Greenhouse", read_comeet: "Comeet", read_linkedin_alerts: "LinkedIn", read_secret_hunter: "SecretHunter"}
 
 
 def run_job_search():
@@ -1358,7 +1426,7 @@ def run_job_search():
         try:
             for job in read(*args, want, seen):
                 match = judge(want, job)
-                if match and save_match(match, applied):
+                if match and save_match({**match, "source": SOURCE_NAMES[read]}):
                     kept.append(match)
                 seen.add(job["key"])
                 with db() as conn:
@@ -1374,8 +1442,9 @@ def run_job_search():
         conn.execute("INSERT INTO search_runs (ran_at, found, error) VALUES (?, ?, ?)",
                      (datetime.now(timezone.utc).isoformat(), len(kept), error))
     print(f"[{datetime.now():%H:%M:%S}] job search: {len(kept)} new matches from {len(sources) - len(failed)} sources", flush=True)
-    if kept:
-        notify_matches(kept)
+    known = [m for m in kept if not title_only(m) and not applied_for(m, applied)]
+    if known:
+        notify_matches(known)
     return kept
 
 
@@ -1407,7 +1476,7 @@ def job_search_loop():
 def job_search_data():
     with db() as conn:
         matches = [dict(r) for r in conn.execute(
-            "SELECT * FROM matches WHERE dismissed = 0 ORDER BY found_at DESC, score DESC LIMIT 200")]
+            "SELECT * FROM matches WHERE dismissed = 0 ORDER BY score IS NULL AND location = '', substr(found_at, 1, 10) DESC, score DESC, found_at DESC LIMIT 200")]
         last = conn.execute("SELECT ran_at, error FROM search_runs ORDER BY ran_at DESC LIMIT 1").fetchone()
     return matches, {"on": SEARCH_PATH.exists(), "last_run": last and last["ran_at"], "error": last and last["error"]}
 

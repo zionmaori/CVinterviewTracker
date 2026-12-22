@@ -171,7 +171,7 @@ The app can check free job sources every hour and show new openings that suit yo
 | Source | What it gives |
 |---|---|
 | Company career boards | The full listing, from the companies in `job_boards.txt`. |
-| [SecretHunter](https://secrethunter.io) | New job titles from thousands of Israeli companies. Only the title and a link, so open the listing to check the rest. |
+| [SecretHunter](https://secrethunter.io) | New job titles from thousands of Israeli companies. When the link names the company's own board (Greenhouse, Lever, Ashby, SmartRecruiters), the full listing is read there. The rest are listed last, under "Title only", and send no notification. |
 | LinkedIn job alerts | The jobs LinkedIn emails to your Gmail. Create the alerts on LinkedIn first. |
 
 1. Copy the example and edit it. `job_search.json` is git-ignored.
@@ -202,7 +202,7 @@ The app can check free job sources every hour and show new openings that suit yo
 
 **Adding a company:** add a line to `job_boards.txt`. For `https://boards.greenhouse.io/acme` write `greenhouse acme`; for `https://www.comeet.com/jobs/acme/12.345` write `comeet acme/12.345`.
 
-Roles you applied for in the last 180 days are skipped when the source names the company, and so are listings it already showed you. A different role at the same company is shown with a note about your earlier application. Set `JOB_SEARCH_INTERVAL` in `.env` to change the 60 minutes between searches.
+Listings at companies you already applied to are shown in their own column with the application's current status, and a role you already applied for sends no notification. Listings it already showed you are skipped. Sort by best fit, publish date or source site. Only some sources give a publish date; the others say so and come last. Set `JOB_SEARCH_INTERVAL` in `.env` to change the 60 minutes between searches.
 
 ## Start automatically (optional)
 

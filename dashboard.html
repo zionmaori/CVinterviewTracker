@@ -237,6 +237,19 @@
   .matches .fit { margin: 8px 0 0; font-size: 13px; overflow-wrap: anywhere; }
   .matches .ft { margin-top: auto; padding-top: 12px; }
   .matches .ft span { margin-left: auto; }
+  .mbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 14px; }
+  .mbar .mstatus { margin: 0; }
+  .mbar label { margin-left: auto; font-size: 13px; }
+  .mcols aside h3 { margin: 24px 0 12px; font-size: 14px; }
+  .mine { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 12.5px; }
+  @media (min-width: 1000px) {
+    .mcols.two { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; align-items: start; }
+    .mcols aside h3 { margin-top: 0; }
+  }
+  .titles { margin-top: 20px; padding: 14px 16px; }
+  .titles summary { cursor: pointer; font-weight: 600; }
+  .trow { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
+  .trow > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
   /* ---------- companies ---------- */
   .ctable { width: 100%; border-collapse: collapse; }
@@ -623,7 +636,7 @@ function greeting() {
 
 function renderNav(all) {
   const active = all.filter(a => a.latest.category === "interview" || a.latest.category === "under_review").length;
-  const counts = { matches: (data.matches || []).length, pipeline: active, companies: new Set(all.map(a => a.name)).size, briefs: new Set(interviews(all).filter(i => i.at >= new Date(now() - 3.6e6)).map(i => norm(i.company))).size };
+  const counts = { matches: (data.matches || []).filter(m => !titleOnly(m) && !applicationAt(m)).length, pipeline: active, companies: new Set(all.map(a => a.name)).size, briefs: new Set(interviews(all).filter(i => i.at >= new Date(now() - 3.6e6)).map(i => norm(i.company))).size };
   document.getElementById("nav").innerHTML = VIEWS.map(([v, t, ic]) =>
     `<button data-view="${v}" class="${v === view ? "on" : ""}" ${v === view ? 'aria-current="page"' : ""}>${icon(ic)}${t}${counts[v] ? `<span class="count">${counts[v]}</span>` : ""}</button>`).join("");
   document.getElementById("tabbar").innerHTML = VIEWS.map(([v, t, ic]) =>
@@ -760,6 +773,31 @@ function pipelineView(apps) {
 
 // ---------- companies ----------
 // Openings found by the job search. They aren't applications, so they stay out of the pipeline.
+const titleOnly = m => m.score == null && !m.location;
+let titlesOpen = false, matchSort = "fit";
+try { matchSort = localStorage.getItem("matchSort") || matchSort; } catch {}
+const byFit = (a, b) => (b.score ?? -1) - (a.score ?? -1), byPosted = (a, b) => (b.posted || "").localeCompare(a.posted || "");  // no date: last
+const MATCH_SORTS = {
+  fit: (a, b) => byFit(a, b) || byPosted(a, b),
+  date: (a, b) => byPosted(a, b) || byFit(a, b),
+  source: (a, b) => (a.source || "~").localeCompare(b.source || "~") || byPosted(a, b) || byFit(a, b),
+};
+if (!MATCH_SORTS[matchSort]) matchSort = "fit";
+const published = m => m.posted ? `Published ${new Date(m.posted + "T00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}` : "No publish date given";
+const companyId = s => norm(s).replace(/\b(inc|ltd|llc|gmbh)\b/g, "").replace(/ /g, "");
+// Your application at the match's company, with the status the pipeline shows. The same role wins over a newer one.
+function applicationAt(m) {
+  const id = companyId(m.company), role = ` ${norm(m.role)} `;
+  const there = id ? [...appIndex.values()].filter(a => a.latest.company && companyId(a.latest.company) === id) : [];
+  return there.find(a => a.role && (role.includes(` ${norm(a.role)} `) || ` ${norm(a.role)} `.includes(role))) || there[0];
+}
+document.addEventListener("change", e => {
+  if (e.target.id !== "matchSort") return;
+  matchSort = e.target.value;
+  try { localStorage.setItem("matchSort", matchSort); } catch {}
+  render();
+});
+document.addEventListener("toggle", e => { if (e.target.id === "titles") titlesOpen = e.target.open; }, true);
 function matchesView() {
   const s = data.search || {}, qq = q();
   const list = (data.matches || []).filter(m => /^https?:\/\//.test(m.url) && (!qq || `${m.company} ${m.role} ${m.location}`.toLowerCase().includes(qq)));
@@ -767,15 +805,36 @@ function matchesView() {
     s.error ? `<p class="mstatus" style="color: var(--declined)">${esc(s.error)}</p>` : ""}`;
   if (!list.length) return `${status}<div class="card empty"><strong>${qq ? "No matches found" : s.on ? "No new matches" : "Job search is off"}</strong>${
     qq ? "Try a different search." : s.on ? "New openings that suit your search show up here." : "Copy job_search.example.json to job_search.json and edit it to turn it on."}</div>`;
-  return `${status}<div class="matches">${list.map(m => `<article class="card jcard">
-      <div class="co">${esc(m.company || "Company on the listing page")}${m.score == null ? "" : `<span class="score" title="How many of your skills the listing mentions">${esc(m.score)}%</span>`}</div>
+  list.sort(MATCH_SORTS[matchSort]);
+  // Companies you applied to go to the side. Of the rest, listings that share nothing but a title come last.
+  const mine = new Map(list.map(m => [m, applicationAt(m)]));
+  const applied = list.filter(m => mine.get(m)), open = list.filter(m => !mine.get(m));
+  const full = open.filter(m => !titleOnly(m)), titles = open.filter(titleOnly);
+  const card = m => {
+    const a = mine.get(m);
+    return `<article class="card jcard">
+      <div class="co">${esc(m.company || "Company not given")}${m.score == null ? "" : `<span class="score" title="How many of your skills the listing mentions">${esc(m.score)}%</span>`}</div>
       <div class="ro">${esc(m.role)}</div>
       <div class="ro muted">${esc([m.location, m.work_mode].filter(Boolean).join(" · "))}</div>
+      ${a ? `<div class="mine">${pill(a.latest.category)}<span class="muted">Applied for ${esc(a.role || "a role the emails don't name")}, last email ${fmtDate(a.latest.received_at)}</span></div>` : ""}
       <p class="fit">${esc(m.why)}</p>
       ${m.gap ? `<p class="fit muted"><b>Check:</b> ${esc(m.gap)}</p>` : ""}
+      <p class="fit muted">${esc(m.source || "Unknown source")} · ${published(m)}</p>
       <div class="ft"><a class="btn sm primary" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Open listing</a>
-        <button class="btn sm ghost" data-dismiss="${esc(m.id)}">Dismiss</button><span>${icon("i-clock")}${relTime(m.found_at)}</span></div>
-    </article>`).join("")}</div>`;
+        <button class="btn sm ghost" data-dismiss="${esc(m.id)}">Dismiss</button></div>
+    </article>`;
+  };
+  return `<div class="mbar">${status}<label>Sort by <select id="matchSort" class="sort">${[["fit", "Best fit"], ["date", "Publish date"], ["source", "Source site"]]
+      .map(([v, l]) => `<option value="${v}"${v === matchSort ? " selected" : ""}>${l}</option>`).join("")}</select></label></div>
+    <div class="mcols${applied.length ? " two" : ""}"><div>
+      ${full.length ? `<div class="matches">${full.map(card).join("")}</div>` : `<p class="muted">No new matches with details right now.</p>`}
+      ${titles.length ? `<details class="card titles" id="titles"${titlesOpen ? " open" : ""}>
+        <summary>Title only (${titles.length})</summary>
+        <p class="muted">SecretHunter shares only the job title for these. Open one to see the place and requirements.</p>
+        ${titles.map(m => `<div class="trow"><span><b>${esc(m.role)}</b>${m.company ? `<br><span class="muted">${esc(m.company)}</span>` : ""}</span>
+          <a class="btn sm" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Open</a>
+          <button class="btn sm ghost" data-dismiss="${esc(m.id)}">Dismiss</button></div>`).join("")}</details>` : ""}
+    </div>${applied.length ? `<aside><h3>You applied to these companies (${applied.length})</h3><div class="matches">${applied.map(card).join("")}</div></aside>` : ""}</div>`;
 }
 
 function companiesView(apps) {
