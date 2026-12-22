@@ -229,14 +229,25 @@
 
   /* ---------- matches ---------- */
   .mstatus { margin: 0 0 14px; font-size: 13px; }
-  .matches { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; }
-  .matches .jcard { display: flex; flex-direction: column; }
-  .matches .co { display: flex; align-items: center; gap: 8px; }
-  .matches .score { margin-left: auto; padding: 1px 8px; border-radius: 999px; font-size: 12px; color: var(--interview);
+  .matches { overflow: hidden; }
+  .mrow { display: flex; align-items: center; gap: 8px 18px; padding: 12px 16px; }
+  .mrow + .mrow { border-top: 1px solid var(--border); }
+  .mrow .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .mrow .ro { font-weight: 600; }
+  .mrow .co { font-size: 13px; }
+  .mrow .score { padding: 1px 8px; border-radius: 999px; font-size: 12px; color: var(--interview);
                     background: color-mix(in srgb, var(--interview) 11%, transparent); font-variant-numeric: tabular-nums; }
-  .matches .fit { margin: 8px 0 0; font-size: 13px; overflow-wrap: anywhere; }
-  .matches .ft { margin-top: auto; padding-top: 12px; }
-  .matches .ft span { margin-left: auto; }
+  .mrow .fit { margin: 4px 0 0; font-size: 12.5px; }
+  .mrow .when { flex: 0 0 150px; font-size: 12.5px; }
+  .mrow .acts { display: flex; gap: 4px; }
+  .mcols aside .mrow { flex-wrap: wrap; }
+  .mcols aside .what { flex-basis: 100%; }
+  .mcols aside .when { flex: 1; }
+  @media (max-width: 720px) {
+    .mrow { flex-wrap: wrap; }
+    .mrow .what { flex-basis: 100%; }
+    .mrow .when { flex: 1; }
+  }
   .mbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 14px; }
   .mbar .mstatus { margin: 0; }
   .mbar label { margin-left: auto; font-size: 13px; }
@@ -810,31 +821,32 @@ function matchesView() {
   const mine = new Map(list.map(m => [m, applicationAt(m)]));
   const applied = list.filter(m => mine.get(m)), open = list.filter(m => !mine.get(m));
   const full = open.filter(m => !titleOnly(m)), titles = open.filter(titleOnly);
-  const card = m => {
-    const a = mine.get(m);
-    return `<article class="card jcard">
-      <div class="co">${esc(m.company || "Company not given")}${m.score == null ? "" : `<span class="score" title="How many of your skills the listing mentions">${esc(m.score)}%</span>`}</div>
-      <div class="ro">${esc(m.role)}</div>
-      <div class="ro muted">${esc([m.location, m.work_mode].filter(Boolean).join(" · "))}</div>
-      ${a ? `<div class="mine">${pill(a.latest.category)}<span class="muted">Applied for ${esc(a.role || "a role the emails don't name")}, last email ${fmtDate(a.latest.received_at)}</span></div>` : ""}
-      <p class="fit">${esc(m.why)}</p>
-      ${m.gap ? `<p class="fit muted"><b>Check:</b> ${esc(m.gap)}</p>` : ""}
-      <p class="fit muted">${esc(m.source || "Unknown source")} · ${published(m)}</p>
-      <div class="ft"><a class="btn sm primary" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Open listing</a>
+  applied.sort((x, y) => mine.get(y).latest.received_at.localeCompare(mine.get(x).latest.received_at));  // always the latest news first
+  const row = m => {
+    const a = mine.get(m), where = [m.company || "Company not given", m.location, m.work_mode].filter(Boolean).join(" · ");
+    return `<article class="mrow">
+      <div class="what">
+        <div class="ro">${esc(m.role)}${m.score == null ? "" : ` <span class="score" title="How many of your skills the listing mentions">${esc(m.score)}%</span>`}</div>
+        <div class="co">${esc(where)}</div>
+        ${a ? `<div class="mine">${pill(a.latest.category)}<span class="muted">Applied for ${esc(a.role || "a role the emails don't name")}, last email ${fmtDate(a.latest.received_at)}</span></div>` : ""}
+        <p class="fit muted">${esc(m.why)}${m.gap ? ` <b>Check:</b> ${esc(m.gap)}` : ""}</p>
+      </div>
+      <div class="when muted">${esc(m.source || "Unknown source")}<br>${published(m)}</div>
+      <div class="acts"><a class="btn sm primary" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Open</a>
         <button class="btn sm ghost" data-dismiss="${esc(m.id)}">Dismiss</button></div>
     </article>`;
   };
   return `<div class="mbar">${status}<label>Sort by <select id="matchSort" class="sort">${[["fit", "Best fit"], ["date", "Publish date"], ["source", "Source site"]]
       .map(([v, l]) => `<option value="${v}"${v === matchSort ? " selected" : ""}>${l}</option>`).join("")}</select></label></div>
     <div class="mcols${applied.length ? " two" : ""}"><div>
-      ${full.length ? `<div class="matches">${full.map(card).join("")}</div>` : `<p class="muted">No new matches with details right now.</p>`}
+      ${full.length ? `<div class="card matches">${full.map(row).join("")}</div>` : `<p class="muted">No new matches with details right now.</p>`}
       ${titles.length ? `<details class="card titles" id="titles"${titlesOpen ? " open" : ""}>
         <summary>Title only (${titles.length})</summary>
         <p class="muted">SecretHunter shares only the job title for these. Open one to see the place and requirements.</p>
         ${titles.map(m => `<div class="trow"><span><b>${esc(m.role)}</b>${m.company ? `<br><span class="muted">${esc(m.company)}</span>` : ""}</span>
           <a class="btn sm" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Open</a>
           <button class="btn sm ghost" data-dismiss="${esc(m.id)}">Dismiss</button></div>`).join("")}</details>` : ""}
-    </div>${applied.length ? `<aside><h3>You applied to these companies (${applied.length})</h3><div class="matches">${applied.map(card).join("")}</div></aside>` : ""}</div>`;
+    </div>${applied.length ? `<aside><h3>You applied to these companies (${applied.length})</h3><div class="card matches">${applied.map(row).join("")}</div></aside>` : ""}</div>`;
 }
 
 function companiesView(apps) {
