@@ -249,6 +249,7 @@ def init_db():
         )
         if "source" not in {r["name"] for r in conn.execute("PRAGMA table_info(matches)")}:
             conn.execute("ALTER TABLE matches ADD COLUMN source TEXT")
+        conn.execute("CREATE TABLE IF NOT EXISTS held_pushes (title TEXT, message TEXT, url TEXT)")
         conn.execute("CREATE TABLE IF NOT EXISTS listings_seen (id TEXT PRIMARY KEY, seen_at TEXT)")
         conn.execute("CREATE TABLE IF NOT EXISTS alert_emails (id TEXT PRIMARY KEY, jobs INTEGER)")
         conn.execute("CREATE TABLE IF NOT EXISTS search_runs (ran_at TEXT, found INTEGER, error TEXT)")
@@ -710,9 +711,54 @@ def phone_configured():
     return bool(os.environ.get("HA_TOKEN") and os.environ.get("HA_NOTIFY"))
 
 
+def in_quiet_hours(now=None):
+    """True during QUIET_HOURS, e.g. "00:00-08:00" in this machine's time zone. It may cross midnight."""
+    value = os.environ.get("QUIET_HOURS", "").strip()
+    if not value:
+        return False
+    times = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)", value)
+    if not times:
+        print(f"  QUIET_HOURS should look like 00:00-08:00, not {value!r}; ignoring it", flush=True)
+        return False
+    start, end, clock = value[:5], value[6:], (now or datetime.now()).strftime("%H:%M")
+    return start <= clock < end if start <= end else clock >= start or clock < end
+
+
+def send_held_pushes():
+    """Send what quiet hours held back: up to three as they were, more as one combined push."""
+    if in_quiet_hours():
+        return
+    with db() as conn:
+        held = conn.execute("SELECT rowid, title, message, url FROM held_pushes ORDER BY rowid").fetchall()
+        if not held:
+            return
+        conn.execute("DELETE FROM held_pushes WHERE rowid <= ?", (held[-1]["rowid"],))
+    if len(held) <= 3:
+        for h in held:
+            phone_push(h["title"], h["message"], h["url"])
+        return
+    lines = [f"• {h['title']}" for h in held[:8]]
+    if len(held) > 8:
+        lines.append(f"…and {len(held) - 8} more")
+    phone_push(f"💼 {len(held)} notifications from last night", "\n".join(lines), PHONE_URL)
+
+
+def held_pushes_loop():
+    while True:
+        try:
+            send_held_pushes()
+        except Exception as e:
+            print(f"Sending held notifications failed: {e!r}", flush=True)
+        time.sleep(30)
+
+
 def phone_push(title, message, url=None):
-    """Push to the phone through Home Assistant's mobile_app notify service."""
+    """Push to the phone through Home Assistant's mobile_app notify service. Held until quiet hours end."""
     if not phone_configured():
+        return
+    if in_quiet_hours():
+        with db() as conn:
+            conn.execute("INSERT INTO held_pushes (title, message, url) VALUES (?, ?, ?)", (title, message, url))
         return
     import urllib.request
     body = {"title": title, "message": message}
@@ -1739,6 +1785,8 @@ def main():
     state["interval"] = args.interval
     threading.Thread(target=poll_loop, args=(args.interval, args.days), daemon=True).start()
     threading.Thread(target=job_search_loop, daemon=True).start()
+    if phone_configured():
+        threading.Thread(target=held_pushes_loop, daemon=True).start()
 
     # Exit cleanly on `kill`/`systemctl stop` so atexit stops the .local announcer too.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

@@ -137,6 +137,7 @@ All settings are optional except the API key. See `.env.example`.
 | `HA_URL` | `http://127.0.0.1:8123` | Home Assistant address, for phone notifications. |
 | `HA_TOKEN` | — | Home Assistant long-lived access token. |
 | `HA_NOTIFY` | — | Home Assistant notify service, e.g. `mobile_app_my_phone`. |
+| `QUIET_HOURS` | — | No phone notifications between these times, e.g. `00:00-08:00`. They are held and sent when it ends. |
 
 ### Open it from your phone or other computers
 
