@@ -14,6 +14,7 @@ Each email also gets a company label (`Jobs/Companies/<name>`). Job alerts, news
 The dashboard has:
 
 - **Pipeline:** every application, grouped by stage, with a one-line summary and the next step.
+- **Matches:** new openings that suit you, found by an hourly web search (optional, see [Job search](#job-search-optional)).
 - **Calendar:** interviews found in your emails, your flights (picked out of airline booking emails from the last year), and upcoming events from your Google Calendar.
 - **Company briefs:** for each company you're interviewing with, Claude searches the web and writes a short brief (what they do, size, stage, recent news, the tech stack and talking points for your role). Briefs refresh every 30 days.
 - **Google sign-in button:** when Google's sign-in expires, you renew it from the dashboard, even when the app runs headless on a server.
@@ -163,6 +164,35 @@ On macOS, notifications use the built-in notification center. On Linux, the app 
 
 You then get a push for each new job update, the daily summary, and a warning when the Google sign-in is about to expire. Set `DASHBOARD_HOST=0.0.0.0` too, so tapping a notification opens the dashboard.
 
+## Job search (optional)
+
+Claude can search the web every hour for new openings that suit you. Good ones show up in the **Matches** tab with a fit score, the reason and the main gap, and you get a notification for each.
+
+1. Copy the example profile and describe what you're looking for. `job_profile.md` is git-ignored. Leave out your name and contact details; the search doesn't need them.
+
+   ```sh
+   cp job_profile.example.md job_profile.md
+   ```
+
+2. Try one search and see what it costs:
+
+   ```sh
+   .venv/bin/python jobmail.py --search-once
+   ```
+
+3. Restart the app. It now searches every hour.
+
+Companies that emailed you about an application in the last 180 days are skipped. So are listings it already showed you.
+
+**Cost:** every search is billed to your Anthropic API key: $0.01 per web search (up to 4 each time) plus the tokens Claude reads and writes. The Matches tab shows an estimate of this month's cost. Searching pauses when it reaches `JOB_SEARCH_BUDGET` (default $20). The check happens before each search, so the last one can go slightly over.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `JOB_SEARCH_BUDGET` | `20` | US dollars per calendar month (UTC). |
+| `JOB_SEARCH_INTERVAL` | `60` | Minutes between searches, at least 15. |
+| `JOB_SEARCH_MIN_SCORE` | `70` | Lowest fit score to keep, 0-100. |
+| `JOB_SEARCH_MODEL` | the email model | `claude-haiku-5-5` costs far less; `claude-sonnet-5-6` is in between. |
+
 ## Start automatically (optional)
 
 Run the app once by hand first, so that `token.json` exists.
@@ -222,12 +252,14 @@ Logs: `journalctl -u jobmail -f`. To stop it: `sudo systemctl disable --now jobm
 |---|---|---|
 | `jobmail.py` | yes | The app: Gmail polling, Claude sorting, company briefs, dashboard server. |
 | `dashboard.html` | yes | The dashboard page. |
+| `job_profile.example.md` | yes | Template for `job_profile.md`. |
 | `requirements.txt` | yes | Python dependencies. |
 | `.env.example` | yes | Template for `.env`. |
 | `open_dashboard.sh` | yes | Starts the app if needed and opens the dashboard. |
 | `jobmail.plist.example` | yes | macOS launchd template for starting at login. |
 | `jobmail.service.example` | yes | Linux systemd template. |
 | `.env` | **no** | Your API key and settings. |
+| `job_profile.md` | **no** | What the job search looks for. |
 | `credentials.json` | **no** | Your Google OAuth client. |
 | `token.json`, `.google_signin` | **no** | Your Google sign-in (Gmail + Calendar) and when it was made. |
 | `jobmail.db`, `jobmail.log`, `.daily_alert` | **no** | Your local data. |

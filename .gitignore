@@ -18,6 +18,9 @@ jobmail.db-*
 *.log
 .daily_alert
 
+# Your job profile (personal)
+job_profile.md
+
 # Backups and stray files
 *.bak
 *.bak*

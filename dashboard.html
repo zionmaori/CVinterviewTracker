@@ -112,7 +112,7 @@
             backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); }
     .mtop .brand { padding: 0; margin-right: auto; }
     .mtop .sync span:last-child { display: none; }
-    .tabbar { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; inset: auto 0 0 0; z-index: 20;
+    .tabbar { display: grid; grid-template-columns: repeat(7, 1fr); position: fixed; inset: auto 0 0 0; z-index: 20;
               padding: 6px 4px max(6px, env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--surface) 92%, transparent);
               backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-top: 1px solid var(--border); }
     .tabbar button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; border: 0; background: none;
@@ -226,6 +226,17 @@
              margin: 0 -16px; padding: 0 16px 8px; scrollbar-width: none; }
     .col { scroll-snap-align: start; }
   }
+
+  /* ---------- matches ---------- */
+  .mstatus { margin: 0 0 14px; font-size: 13px; }
+  .matches { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; }
+  .matches .jcard { display: flex; flex-direction: column; }
+  .matches .co { display: flex; align-items: center; gap: 8px; }
+  .matches .score { margin-left: auto; padding: 1px 8px; border-radius: 999px; font-size: 12px; color: var(--interview);
+                    background: color-mix(in srgb, var(--interview) 11%, transparent); font-variant-numeric: tabular-nums; }
+  .matches .fit { margin: 8px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+  .matches .ft { margin-top: auto; padding-top: 12px; }
+  .matches .ft span { margin-left: auto; }
 
   /* ---------- companies ---------- */
   .ctable { width: 100%; border-collapse: collapse; }
@@ -426,6 +437,7 @@ const COLUMNS = [
 const LABELS = Object.fromEntries(COLUMNS);
 const VIEWS = [
   ["overview", "Overview", "i-home"],
+  ["matches", "Matches", "i-search"],
   ["pipeline", "Pipeline", "i-board"],
   ["companies", "Companies", "i-building"],
   ["briefs", "Briefs", "i-briefcase"],
@@ -433,7 +445,7 @@ const VIEWS = [
   ["insights", "Insights", "i-chart"],
 ];
 const ALIASES = { status: "pipeline", company: "companies", stats: "insights", recent: "overview" };
-let data = { state: {}, emails: [], events: [], flights: [], briefs: {} };
+let data = { state: {}, emails: [], events: [], flights: [], briefs: {}, matches: [], search: {} };
 let lastJson = "";
 let view = "overview", sortBy = "newest", activityRange = "24h";
 let calMonth = new Date(); calMonth.setDate(1);
@@ -598,7 +610,7 @@ function render() {
   document.getElementById("sort").value = sortBy;
   renderNav(all);
   const board = document.getElementById("board");
-  board.innerHTML = `<div class="view">${{ overview: overviewView, pipeline: pipelineView, companies: companiesView,
+  board.innerHTML = `<div class="view">${{ overview: overviewView, matches: matchesView, pipeline: pipelineView, companies: companiesView,
                                            briefs: () => briefsView(all), calendar: calendarView, insights: insightsView }[view](apps)}</div>`;
   renderStatus();
   if (drawerTarget) renderDrawer();
@@ -611,7 +623,7 @@ function greeting() {
 
 function renderNav(all) {
   const active = all.filter(a => a.latest.category === "interview" || a.latest.category === "under_review").length;
-  const counts = { pipeline: active, companies: new Set(all.map(a => a.name)).size, briefs: new Set(interviews(all).filter(i => i.at >= new Date(now() - 3.6e6)).map(i => norm(i.company))).size };
+  const counts = { matches: (data.matches || []).length, pipeline: active, companies: new Set(all.map(a => a.name)).size, briefs: new Set(interviews(all).filter(i => i.at >= new Date(now() - 3.6e6)).map(i => norm(i.company))).size };
   document.getElementById("nav").innerHTML = VIEWS.map(([v, t, ic]) =>
     `<button data-view="${v}" class="${v === view ? "on" : ""}" ${v === view ? 'aria-current="page"' : ""}>${icon(ic)}${t}${counts[v] ? `<span class="count">${counts[v]}</span>` : ""}</button>`).join("");
   document.getElementById("tabbar").innerHTML = VIEWS.map(([v, t, ic]) =>
@@ -747,6 +759,27 @@ function pipelineView(apps) {
 }
 
 // ---------- companies ----------
+// Openings found by the job search. They aren't applications, so they stay out of the pipeline.
+function matchesView() {
+  const s = data.search || {}, qq = q();
+  const list = (data.matches || []).filter(m => /^https?:\/\//.test(m.url) && (!qq || `${m.company} ${m.role} ${m.location}`.toLowerCase().includes(qq)));
+  const overBudget = s.on && s.spent >= s.budget;
+  const status = !s.on ? "" : `<p class="muted mstatus">${s.last_run ? `Last search ${relTime(s.last_run)}` : "First search is about to start"} · $${s.spent.toFixed(2)} of $${s.budget} used this month${
+    overBudget ? " · paused until next month" : ""}</p>${s.error ? `<p class="mstatus" style="color: var(--declined)">${esc(s.error)}</p>` : ""}`;
+  if (!list.length) return `${status}<div class="card empty"><strong>${qq ? "No matches found" : s.on ? "No new matches" : "Job search is off"}</strong>${
+    qq ? "Try a different search." : s.on ? "New openings that suit your profile show up here." : "Copy job_profile.example.md to job_profile.md and fill it in to turn it on."}</div>`;
+  return `${status}<div class="matches">${list.map(m => `<article class="card jcard">
+      <div class="co">${esc(m.company)}<span class="score" title="How well you fit the requirements">${esc(m.score)}</span></div>
+      <div class="ro">${esc(m.role)}</div>
+      <div class="ro muted">${esc([m.location, m.work_mode].filter(Boolean).join(" · "))}</div>
+      <p class="fit">${esc(m.why)}</p>
+      ${m.gap ? `<p class="fit muted"><b>Gap:</b> ${esc(m.gap)}</p>` : ""}
+      ${m.gaming_note ? `<p class="fit muted"><b>Gaming:</b> ${esc(m.gaming_note)}</p>` : ""}
+      <div class="ft"><a class="btn sm primary" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Open listing</a>
+        <button class="btn sm ghost" data-dismiss="${esc(m.id)}">Dismiss</button><span>${icon("i-clock")}${relTime(m.found_at)}</span></div>
+    </article>`).join("")}</div>`;
+}
+
 function companiesView(apps) {
   const byCompany = new Map();
   for (const a of apps) {
@@ -1123,13 +1156,22 @@ function openSignIn() {
   }, 2000);
 }
 
+async function dismissMatch(id) {
+  try {
+    const r = await fetch("api/matches/dismiss", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    if (!r.ok) throw new Error(r.status);
+    data.matches = data.matches.filter(m => m.id !== id);
+    render();
+  } catch { toast("Couldn't dismiss it. Try again."); }
+}
+
 // ---------- wiring ----------
 async function refresh() {
   try {
     const text = await (await fetch("api/data", { cache: "no-store" })).text();
     data = JSON.parse(text);
     // Re-render the page only when emails/events change; status alone just updates the status bits.
-    const content = JSON.stringify([data.emails, data.events, data.flights, data.briefs, data.state.calendar_error]);
+    const content = JSON.stringify([data.emails, data.events, data.flights, data.briefs, data.matches, data.search, data.state.calendar_error]);
     if (content !== lastJson) { lastJson = content; render(); } else renderStatus();
   } catch {
     for (const id of ["sync", "msync"]) { const el = document.getElementById(id); el.className = "sync err"; el.lastChild.textContent = "Agent not running"; }
@@ -1139,6 +1181,8 @@ async function refresh() {
 document.addEventListener("click", e => {
   const v = e.target.closest("[data-view]");
   if (v) return setView(v.dataset.view);
+  const dismiss = e.target.closest("[data-dismiss]");
+  if (dismiss) return dismissMatch(dismiss.dataset.dismiss);
   const r = e.target.closest("[data-range]");
   if (r) { activityRange = r.dataset.range; try { localStorage.setItem("range", activityRange); } catch {} return render(); }
   const step = e.target.closest("[data-cal]")?.dataset.cal;
